@@ -355,12 +355,14 @@ def fark_metni(wt, taban, ozet=False):
 
 
 def _agac_ozeti(wt):
-    durum = _git(wt, "status", "--porcelain", "--", ".", *_HARIC)
     try:
+        durum = _git(wt, "status", "--porcelain", "--", ".", *_HARIC)
         dh = bitti.durum_hash(wt)
+        return _git(wt, "rev-parse", "HEAD"), durum, dh
     except bitti.DurumHashHatasi:
-        dh = ""
-    return _git(wt, "rev-parse", "HEAD"), durum, dh
+        raise AkisHatasi("durum_hash hesaplanamadı") from None
+    except OSError as e:
+        raise AkisHatasi(f"ağaç özeti alınamadı: {e}") from None
 
 
 def _kapi(d, wt):
@@ -597,7 +599,7 @@ def denetle(ad, rapor_yolu=None, dongu_kapisi=None):
     try:
         dh = bitti.durum_hash(wt)
     except bitti.DurumHashHatasi:
-        dh, kod = "", 125
+        dh, kod, denetlenemedi = "", 125, True
         baslik.append("neden: durum_hash hesaplanamadı")
     try:
         kk, satirlar = _kapi(d, wt)
@@ -691,13 +693,19 @@ def incele(ad, profil_adi=None, ek_yolu=None):
     ek = Path(ek_yolu).read_text(encoding="utf-8-sig") if ek_yolu else ""
     once = _agac_ozeti(wt)
     n, kod, cevap, ihlal = _ajan_adimi(d, wt, s, profil_adi, "reviewer", _review_istemi(d, wt, yazici, ek), "review")
-    agac = _agac_ozeti(wt) != once
+    try:
+        agac = _agac_ozeti(wt) != once
+    except AkisHatasi as e:
+        agac = None
+        print(f"review denetlenemedi: {e}; review sayılmadı")
     meta = {"review": n, "tarih": _simdi(), "yazici": yazici, "reviewer": profil_adi,
             "yazici_saglayici": tablo[yazici].firma, "reviewer_saglayici": s.ad, "ayni_saglayici": ayni,
             "agac_degisti": agac, "cikis": kod}
     _yaz(d / f"review-{n}.meta", json.dumps(meta, ensure_ascii=False) + "\n")
     print(cevap.rstrip())
     print(f"--- {s.ad}/{profil_adi} · kayıt: {d / f'review-{n}.log'}")
+    if agac is None:
+        return 2
     if ihlal:
         return 1
     if agac:
@@ -735,9 +743,13 @@ def kaydet(ad, mesaj):
         return 0
     _git(wt, "commit", "-q", "-m", mesaj)
     sha = _git(wt, "rev-parse", "HEAD")
-    # bitti-bag: denetimden geçmiş commit; bitti_guncel'in commit sonrası kolu bunu okur.
-    _ekle(d / "bitti-bag", f"{kh}\t{dh}\t{sha}")
     _ekle(d / "kaydet.log", f"{_simdi()}\t{sha}")
+    try:
+        commit_dh = bitti.durum_hash(wt)
+    except bitti.DurumHashHatasi:
+        raise AkisHatasi(f"commit {sha} atıldı ancak durum_hash hesaplanamadı; bitti bağı yazılmadı") from None
+    # bitti-bag: denetimden geçmiş commit; bitti_guncel'in commit sonrası kolu bunu okur.
+    _ekle(d / "bitti-bag", f"{kh}\t{dh}\t{sha}\t{commit_dh}")
     print(_git(wt, "log", "--oneline", "-1"))
     return 0
 

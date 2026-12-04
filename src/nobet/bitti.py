@@ -76,7 +76,11 @@ def komut_hash(komut: str) -> str:
 
 def durum_hash_hesapla(head: bytes, dosyalar: Mapping[bytes, bytes]) -> str:
     """HEAD ve ham bayt ad/içerik çiftlerini sıralayarak saf özet hesapla."""
-    ozet = hashlib.sha1(b"HEAD " + head + b"\n")
+    return _durum_hash_hesapla(head, dosyalar, b"")
+
+
+def _durum_hash_hesapla(head: bytes, dosyalar: Mapping[bytes, bytes], alan: bytes) -> str:
+    ozet = hashlib.sha1(alan + b"HEAD " + head + b"\n")
     for ad in sorted(set(dosyalar)):
         ozet.update(b"%d:" % len(ad) + ad + b" " + _blob_hash(dosyalar[ad]) + b"\n")
     return ozet.hexdigest()
@@ -92,6 +96,92 @@ def _git(worktree: Path, *args: str) -> bytes:
     return sonuc.stdout
 
 
+def _kimlik(bilgi: os.stat_result) -> tuple[int, int]:
+    if not bilgi.st_ino:
+        raise DurumHashHatasi("Dosya kimliği doğrulanamadı")
+    return bilgi.st_dev, bilgi.st_ino
+
+
+def _yeniden_cozumleme(bilgi: os.stat_result) -> bool:
+    nitelikler = getattr(bilgi, "st_file_attributes", None) or 0
+    return bool(nitelikler & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def _dosya_durumu(bilgi: os.stat_result | None) -> tuple | None:
+    if bilgi is None:
+        return None
+    return (
+        _kimlik(bilgi), bilgi.st_mode, bilgi.st_size, bilgi.st_mtime_ns, bilgi.st_ctime_ns,
+        bilgi.st_mtime, bilgi.st_ctime, getattr(bilgi, "st_reparse_tag", None),
+        _yeniden_cozumleme(bilgi),
+    )
+
+
+def _aday_durumu(kok: bytes, parcalar: list[bytes]) -> tuple[list[tuple[int, int]], os.stat_result | None]:
+    yol = kok
+    bilgi = os.lstat(kok)
+    ustler = []
+    for parca in parcalar:
+        if _yeniden_cozumleme(bilgi) or stat.S_ISLNK(bilgi.st_mode):
+            raise DurumHashHatasi("Adayın üst yolu bağ")
+        ustler.append(_kimlik(bilgi))
+        if stat.S_ISREG(bilgi.st_mode) and yol != kok:
+            return ustler, None
+        if not stat.S_ISDIR(bilgi.st_mode):
+            raise DurumHashHatasi("Adayın üst yolu dizin değil")
+        yol = os.path.join(yol, parca)
+        try:
+            bilgi = os.lstat(yol)
+        except FileNotFoundError:
+            return ustler, None
+    return ustler, bilgi
+
+
+def _salt_okunur_ac(yol: bytes, bayraklar: int) -> int:
+    return os.open(yol, bayraklar | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+
+
+def _aday_kaydi(kok: bytes, ad: bytes) -> bytes:
+    parcalar = ad.split(b"/")
+    if any(
+        parca in (b"", b".", b"..") or (os.name == "nt" and (b"\\" in parca or b":" in parca))
+        for parca in parcalar
+    ):
+        raise DurumHashHatasi("Geçersiz aday yolu")
+    yol = os.path.join(kok, *parcalar)
+    ustler, bilgi = _aday_durumu(kok, parcalar)
+    once = _dosya_durumu(bilgi)
+
+    def dogrula() -> None:
+        yeni_ustler, yeni_bilgi = _aday_durumu(kok, parcalar)
+        if yeni_ustler != ustler or _dosya_durumu(yeni_bilgi) != once:
+            raise DurumHashHatasi("Aday okunurken değişti")
+
+    if bilgi is None:
+        kayit = b"yok\0"
+    else:
+        izin = b"%04o\0" % stat.S_IMODE(bilgi.st_mode)
+        if stat.S_ISLNK(bilgi.st_mode):
+            hedef = os.fsencode(os.readlink(yol))
+            if not hedef:
+                raise DurumHashHatasi("Bağ hedefi okunamadı")
+            kayit = b"bag\0" + izin + hedef
+        elif stat.S_ISREG(bilgi.st_mode) and not _yeniden_cozumleme(bilgi):
+            with open(yol, "rb", opener=_salt_okunur_ac) as dosya:
+                acilan = os.fstat(dosya.fileno())
+                if not stat.S_ISREG(acilan.st_mode) or _kimlik(acilan) != _kimlik(bilgi):
+                    raise DurumHashHatasi("Açılan dosya aday ile eşleşmiyor")
+                dogrula()
+                icerik = dosya.read()
+                if len(icerik) != acilan.st_size or _dosya_durumu(os.fstat(dosya.fileno())) != _dosya_durumu(acilan):
+                    raise DurumHashHatasi("Dosya okunurken değişti")
+            kayit = b"dosya\0" + izin + icerik
+        else:
+            raise DurumHashHatasi("Desteklenmeyen aday türü")
+    dogrula()
+    return kayit
+
+
 def durum_hash(worktree: Path) -> str:
     """İzlenen ve ignore edilmemiş dosyaların ham çalışma kopyasını özetle.
 
@@ -103,19 +193,8 @@ def durum_hash(worktree: Path) -> str:
         )
         head = _git(worktree, "rev-parse", "HEAD").rstrip(b"\n")
         kok = os.fsencode(os.path.abspath(worktree))
-        dosyalar = {}
-        for ad in sorted(set(liste.split(b"\0")) - {b""}):
-            # Adlar git'ten çıktığı haliyle hem sıralamada hem hash'te kalır.
-            yol = os.path.join(kok, ad)
-            try:
-                bilgi = os.stat(yol)
-            except (FileNotFoundError, NotADirectoryError):
-                continue
-            if not stat.S_ISREG(bilgi.st_mode):
-                continue
-            with open(yol, "rb") as dosya:
-                dosyalar[ad] = dosya.read()
-        return durum_hash_hesapla(head, dosyalar)
+        dosyalar = {ad: _aday_kaydi(kok, ad) for ad in sorted(set(liste.split(b"\0")) - {b""})}
+        return _durum_hash_hesapla(head, dosyalar, b"ADAY 2\n")
     except Exception as hata:
         raise DurumHashHatasi("Durum hash'i hesaplanamadı") from hata
 
@@ -141,12 +220,13 @@ def bitti_guncel(is_dizini: Path, worktree: Path) -> bool:
         dh = bitti_alan(log, "durum_hash")
         if not dh:
             return False
-        if durum_hash(worktree) == dh:
+        guncel_dh = durum_hash(worktree)
+        if guncel_dh == dh:
             return True
         bag = _metin(is_dizini / "bitti-bag")
         # tail -n 1: yalnız tek sonlandırıcı LF atılır; boş son satır korunur.
         son = bag.removesuffix("\n").rsplit("\n", 1)[-1].split("\t")
-        if len(son) != 3 or son[:2] != [kh, dh]:
+        if len(son) != 4 or son[:2] != [kh, dh] or son[3] != guncel_dh:
             return False
         head = _git(worktree, "rev-parse", "HEAD").rstrip(b"\n").decode("ascii")
         if son[2] != head:

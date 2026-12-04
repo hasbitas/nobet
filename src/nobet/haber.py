@@ -854,6 +854,7 @@ class Yanit:
 def temizle(metin):
     """Ajan çıktısı: maskele, terminal kaçışlarını ve kontrol karakterlerini at, sınırda kes."""
     metin = _METIN_YASAK.sub("", _ANSI.sub("", maskele(metin, os.environ)))
+    metin = maskele(metin, os.environ)
     if len(metin) > METIN_SINIRI - 100:
         metin = metin[:METIN_SINIRI - 100] + "\n[nobet-haber: metin kesildi]"
     return metin
@@ -955,20 +956,40 @@ def _serit_baglami(serit_adi, zarf):
 
 
 def _kos_korumali(hedef, istem, dizin, sure, serit):
-    """Ajanı çalıştırır. Şeritte nobet-akis koruma mührü ve reviewer için ağaç değişmezliği denetlenir."""
+    """Ajanı çalıştırıp şerit korumasını denetler; ön ölçüm hatasında yanıt yerine None döner."""
     if serit is None:
-        return adaptor_kos(hedef, istem, dizin, sure), []
+        return adaptor_kos(hedef, istem, dizin, sure), [], None
     d, wt = serit
-    once = akis._agac_ozeti(wt) if hedef.rol == "reviewer" else None
-    muhur = akis.muhur_al(d, wt)
+    once = None
+    if hedef.rol == "reviewer":
+        try:
+            once = akis._agac_ozeti(wt)
+        except akis.AkisHatasi as e:
+            return None, [], temizle(f"review denetlenemedi; ajan çalıştırılmadı: {e}")
+    try:
+        muhur = akis.muhur_al(d, wt)
+    except (akis.AkisHatasi, OSError) as e:
+        return None, [], temizle(f"denetlenemedi; ajan çalıştırılmadı: mühür alınamadı: {e}")
     yanit = adaptor_kos(hedef, istem, wt, sure)
-    ihlal = akis.muhur_dogrula(muhur)
-    if ihlal:
+    denetim_hatalari = []
+    try:
+        ihlal = akis.muhur_dogrula(muhur)
+    except (akis.AkisHatasi, OSError) as e:
+        ihlal = []
+        denetim_hatalari.append(temizle(f"denetlenemedi: mühür doğrulanamadı: {e}"))
+    koruma_kayitlari = ["mühür denetlenemedi"] if denetim_hatalari else ihlal
+    if koruma_kayitlari:
         with contextlib.redirect_stdout(io.StringIO()):
-            akis._koruma_yaz(d, f"haber-{hedef.rol}", ihlal)
-    if once is not None and akis._agac_ozeti(wt) != once:
-        ihlal.append("reviewer worktree'yi değiştirdi (geri alınmadı)")
-    return yanit, ihlal
+            akis._koruma_yaz(d, f"haber-{hedef.rol}", koruma_kayitlari)
+    if once is not None:
+        try:
+            sonra = akis._agac_ozeti(wt)
+        except akis.AkisHatasi as e:
+            denetim_hatalari.append(temizle(f"review denetlenemedi: {e}"))
+        else:
+            if sonra != once:
+                ihlal.append("reviewer worktree'yi değiştirdi (geri alınmadı)")
+    return yanit, ihlal, "\n".join(denetim_hatalari) or None
 
 
 def isle(profil_adi, saglayicilar, posta, haber_ayari, dizin=None, serit_adi=None, zarf_id=None, sure=None):
@@ -1007,15 +1028,24 @@ def _isle_zarf(zarf, profil_adi, saglayicilar, posta, haber_ayari, dizin, serit_
     kutu = posta.kutu(profil_adi, olustur_=True)
     ek_hata = ekleri_dogrula(zarf, calisma)
     devir, haric, ihlal = [], set(), []
+    denetlenemedi = None
+    cevaplayan, kod = hedef, None
     if ek_hata:
         tur, metin, kod = "hata", "ekler doğrulanamadı; ajan çalıştırılmadı:\n" + "\n".join(ek_hata), 2
     else:
         while True:
-            yanit, ihlal = _kos_korumali(hedef, istem_kur(zarf, hedef), calisma, sure, serit)
+            yanit, ihlal, denetlenemedi = _kos_korumali(hedef, istem_kur(zarf, hedef), calisma, sure, serit)
+            if yanit is None:
+                if kod is None:
+                    raise HaberHatasi(denetlenemedi)
+                denetlenemedi += f" (devir hedefi: {hedef.profil})"
+                break
+            cevaplayan, kod = hedef, yanit.kod
+            denetim_notu = f"\n\n{denetlenemedi}\n" if denetlenemedi else ""
             _yaz(kutu / "gunluk" / f"{zarf['id']}-{len(devir) + 1}.log",
                  f"tarih: {akis._simdi()}\nprofil: {hedef.profil}\nsaglayici: {hedef.saglayici.ad}\n"
-                 f"cikis: {yanit.kod}\nkota: {int(yanit.kota)}\n\n{yanit.gunluk}")
-            if not yanit.kota or ihlal or len(devir) >= haber_ayari.devir:
+                 f"cikis: {yanit.kod}\nkota: {int(yanit.kota)}\n\n{yanit.gunluk}{denetim_notu}")
+            if not yanit.kota or ihlal or denetlenemedi or len(devir) >= haber_ayari.devir:
                 break
             haric.add(hedef.saglayici.ad)
             try:
@@ -1025,9 +1055,12 @@ def _isle_zarf(zarf, profil_adi, saglayicilar, posta, haber_ayari, dizin, serit_
                 break  # devredilecek sağlayıcı kalmadı: kota cevabı döner
             devir.append({"profil": hedef.profil, "saglayici": hedef.saglayici.ad})
             hedef = yeni
-        kod = yanit.kod
         if ihlal:
             tur, metin = "hata", "koruma ihlali; cevap sayılmadı:\n" + "\n".join(ihlal)
+            if denetlenemedi:
+                metin += "\n" + denetlenemedi
+        elif denetlenemedi:
+            tur, metin = "hata", denetlenemedi
         elif yanit.kota:
             tur, metin = "kota", yanit.metin or yanit.gunluk
         elif kod:
@@ -1037,9 +1070,11 @@ def _isle_zarf(zarf, profil_adi, saglayicilar, posta, haber_ayari, dizin, serit_
     if devir:
         devir.append({"profil": hedef.profil, "saglayici": hedef.saglayici.ad})
     govde = {"cikis": kod, **({"devir": devir} if devir else {})}
-    cevap = _yanit_zarfi(zarf, hedef, tur, temizle(metin), govde)
-    sonuc = {"sonuc": tur, "id": zarf["id"], "cevap_id": cevap["id"], "profil": hedef.profil,
-             "saglayici": hedef.saglayici.ad, "cikis": kod, "devir": devir, "ihlal": ihlal, "bozuk": bozuk}
+    cevap = _yanit_zarfi(zarf, cevaplayan, tur, temizle(metin), govde)
+    sonuc = {"sonuc": tur, "id": zarf["id"], "cevap_id": cevap["id"], "profil": cevaplayan.profil,
+             "saglayici": cevaplayan.saglayici.ad, "cikis": kod, "devir": devir, "ihlal": ihlal, "bozuk": bozuk}
+    if denetlenemedi:
+        sonuc["denetlenemedi"] = denetlenemedi
     try:
         donus, _, _ = gonder(cevap, saglayicilar, posta, capraz_zorunlu=capraz)
         sonuc["cevap_kutu"] = donus.profil
@@ -1167,11 +1202,15 @@ def calistir(a):
                 print(f"kota: {d['profil']} ({d['saglayici']}) -> devredildi")
             for i in s["ihlal"]:
                 print(f"koruma_ihlal: {i}")
+            if "denetlenemedi" in s:
+                print(s["denetlenemedi"])
             print(f"{s['sonuc']}: {s['id']} -> cevap {s['cevap_id']} ({s['profil']}, {s['saglayici']}, çıkış {s['cikis']})")
             if "cevap_hata" in s:
                 print(f"cevap gönderilemedi: {s['cevap_hata']}")
     if s["sonuc"] == "bos":
         return 0
+    if "denetlenemedi" in s:
+        return 2
     return 0 if s["sonuc"] == "sonuc" and "cevap_hata" not in s else 1
 
 
