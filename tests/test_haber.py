@@ -1418,24 +1418,52 @@ def test_serit_muhur_alinamazsa_tamamlanan_ajan_tekrarlanmaz(ortam, serit, capsy
         assert cagrilar == [] and veri is None and "mühür alınamadı" in hata
 
 
-def test_serit_muhur_dogrulanamazsa_ajan_gunlugu_korunur(ortam, serit, capsys, monkeypatch):
+@pytest.mark.parametrize("agac_degissin", [False, True], ids=["kapi", "agac-ihlali"])
+def test_serit_muhur_dogrulanamazsa_ajan_gunlugu_korunur(ortam, serit, capsys, monkeypatch, agac_degissin):
+    d, wt = serit
+    kaynak = wt / "src" / "a.py"
+    kaynak.write_text("aday değişikliği\n", encoding="utf-8", newline="\n")
+    if not agac_degissin:
+        rapor = ortam[0] / "rapor.md"
+        rapor.write_text("bitti: KARŞILANDI | kanıt: `true` → çıkış 0\n", encoding="utf-8", newline="\n")
+        monkeypatch.setattr(akis, "calistir", lambda *args: (0, b""))
+        assert akis.denetle("s1", rapor, dongu_kapisi=False) == 0
+        assert akis.bitti.bitti_gecerli(d, wt)
+
     def muhur_hatasi(_):
-        raise OSError("mühür okunamadı")
+        raise PermissionError("mühür okunamadı")
+
+    def ajan_kos(*args):
+        if agac_degissin:
+            kaynak.write_text("reviewer değişikliği\n", encoding="utf-8", newline="\n")
+        return haber.Yanit(7, "cevap", "ajan günlüğü", True)
 
     monkeypatch.setattr(akis, "muhur_dogrula", muhur_hatasi)
-    monkeypatch.setattr(haber, "adaptor_kos", lambda *args: haber.Yanit(7, "cevap", "ajan günlüğü", True))
+    monkeypatch.setattr(haber, "adaptor_kos", ajan_kos)
     capsys.readouterr()
     zarf = taslak(is_id="s1", alici={"profil": None, "rol": "reviewer"}, yazici="a-yazar")
     assert cli(capsys, "gonder", gonder_dosya(ortam[0], zarf))[0] == 0
     kod, veri, hata = cli(capsys, "isle", "b-inceler", "--serit", "s1")
     assert kod == 2 and not hata and veri["sonuc"] == "hata" and veri["cikis"] == 7
-    assert veri["ihlal"] == [] and veri["devir"] == [] and "mühür doğrulanamadı" in veri["denetlenemedi"]
+    beklenen_ihlal = ["reviewer worktree'yi değiştirdi (geri alınmadı)"] if agac_degissin else []
+    assert veri["ihlal"] == beklenen_ihlal
+    assert veri["devir"] == [] and "mühür doğrulanamadı" in veri["denetlenemedi"]
     posta = haber.Posta()
     assert posta.bul("b-inceler", veri["id"])[0] == "islenen"
     _, yol = posta.bul("yonetici", veri["cevap_id"])
-    assert posta.oku(yol)["govde"]["cikis"] == 7
+    govde = posta.oku(yol)["govde"]
+    assert govde["cikis"] == 7 and veri["denetlenemedi"] in govde["metin"]
+    assert all(ihlal in govde["metin"] for ihlal in beklenen_ihlal)
     gunluk = (posta.kutu("b-inceler") / "gunluk" / f"{veri['id']}-1.log").read_text(encoding="utf-8")
     assert "ajan günlüğü" in gunluk and veri["denetlenemedi"] in gunluk
+    kayit = (d / akis.KORUMA).read_text(encoding="utf-8").splitlines()
+    assert [satir.split("\t", 1)[1] for satir in kayit] == ["haber-reviewer\tmühür denetlenemedi"]
+    if not agac_degissin:
+        assert akis.bitti.bitti_gecerli(d, wt)
+        assert akis.kaydet("s1", "aday") == 1
+        assert "koruma ihlali kayıtlı" in capsys.readouterr().out
+        assert akis.denetle("s1", rapor, dongu_kapisi=False) == 1
+        assert "mühür denetlenemedi" in (d / "bitti.log").read_text(encoding="utf-8")
 
 
 def test_serit_koruma_muhru_ve_is_kimligi(ortam, serit, capsys, monkeypatch):

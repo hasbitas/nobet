@@ -971,23 +971,25 @@ def _kos_korumali(hedef, istem, dizin, sure, serit):
     except (akis.AkisHatasi, OSError) as e:
         return None, [], temizle(f"denetlenemedi; ajan çalıştırılmadı: mühür alınamadı: {e}")
     yanit = adaptor_kos(hedef, istem, wt, sure)
+    denetim_hatalari = []
     try:
         ihlal = akis.muhur_dogrula(muhur)
     except (akis.AkisHatasi, OSError) as e:
-        return yanit, [], temizle(f"denetlenemedi: mühür doğrulanamadı: {e}")
-    if ihlal:
+        ihlal = []
+        denetim_hatalari.append(temizle(f"denetlenemedi: mühür doğrulanamadı: {e}"))
+    koruma_kayitlari = ["mühür denetlenemedi"] if denetim_hatalari else ihlal
+    if koruma_kayitlari:
         with contextlib.redirect_stdout(io.StringIO()):
-            akis._koruma_yaz(d, f"haber-{hedef.rol}", ihlal)
-    denetlenemedi = None
+            akis._koruma_yaz(d, f"haber-{hedef.rol}", koruma_kayitlari)
     if once is not None:
         try:
             sonra = akis._agac_ozeti(wt)
         except akis.AkisHatasi as e:
-            denetlenemedi = temizle(f"review denetlenemedi: {e}")
+            denetim_hatalari.append(temizle(f"review denetlenemedi: {e}"))
         else:
             if sonra != once:
                 ihlal.append("reviewer worktree'yi değiştirdi (geri alınmadı)")
-    return yanit, ihlal, denetlenemedi
+    return yanit, ihlal, "\n".join(denetim_hatalari) or None
 
 
 def isle(profil_adi, saglayicilar, posta, haber_ayari, dizin=None, serit_adi=None, zarf_id=None, sure=None):
