@@ -1275,48 +1275,57 @@ def test_serit_reviewer_agaci_degistirirse_cevap_sayilmaz(ortam, serit, capsys, 
 
 
 def test_serit_reviewer_onceki_ozet_hatasinda_baslamaz(ortam, serit, capsys, monkeypatch):
+    sahte_sir = "yalniz-test-degeri"
+    monkeypatch.setenv("NOBET_TEST_SECRET", sahte_sir)
+
     def ozet_hatasi(_):
-        raise akis.bitti.DurumHashHatasi()
+        raise akis.AkisHatasi(f"git status başarısız: {sahte_sir}")
 
     def ajan_kos(*args):
         pytest.fail("İlk ölçüm başarısızken reviewer çalıştırıldı")
 
-    monkeypatch.setattr(akis.bitti, "durum_hash", ozet_hatasi)
+    monkeypatch.setattr(akis, "_agac_ozeti", ozet_hatasi)
     monkeypatch.setattr(haber, "adaptor_kos", ajan_kos)
     capsys.readouterr()
     zarf = taslak(is_id="s1", alici={"profil": None, "rol": "reviewer"}, yazici="a-yazar")
-    assert cli(capsys, "gonder", gonder_dosya(ortam[0], zarf))[0] == 0
-    kod, veri, _ = cli(capsys, "isle", "b-inceler", "--serit", "s1")
-    assert kod == 1 and veri["sonuc"] == "hata" and veri["cikis"] == 2
+    kod, giden, _ = cli(capsys, "gonder", gonder_dosya(ortam[0], zarf))
+    assert kod == 0
+    kod, veri, hata = cli(capsys, "isle", "b-inceler", "--serit", "s1")
+    assert kod == 2 and veri is None
+    assert "ajan çalıştırılmadı: git status başarısız: [gizli]" in hata and sahte_sir not in hata
     posta = haber.Posta()
-    assert posta.bul("b-inceler", veri["id"])[0] == "islenen"
-    _, yol = posta.bul("yonetici", veri["cevap_id"])
-    cevap = posta.oku(yol)
-    assert cevap["tur"] == "hata" and "durum_hash hesaplanamadı" in cevap["govde"]["metin"]
+    assert posta.bul("b-inceler", giden["id"])[0] == "gelen"
 
 
 def test_serit_reviewer_sonraki_ozet_hatasinda_gunluk_ve_cevap_yazilir(ortam, serit, capsys, monkeypatch):
+    sahte_sir = "yalniz-test-degeri"
+    monkeypatch.setenv("NOBET_TEST_SECRET", sahte_sir)
+
     def ozet_hatasi(_):
-        raise akis.bitti.DurumHashHatasi()
+        raise akis.AkisHatasi(f"git status başarısız: {sahte_sir}")
 
     def ajan_kos(*args):
-        monkeypatch.setattr(akis.bitti, "durum_hash", ozet_hatasi)
-        return haber.Yanit(0, "reviewer cevabı", "reviewer cevabı", False)
+        monkeypatch.setattr(akis, "_agac_ozeti", ozet_hatasi)
+        return haber.Yanit(7, "reviewer cevabı", "reviewer günlüğü", True)
 
     monkeypatch.setattr(haber, "adaptor_kos", ajan_kos)
     capsys.readouterr()
     zarf = taslak(is_id="s1", alici={"profil": None, "rol": "reviewer"}, yazici="a-yazar")
     assert cli(capsys, "gonder", gonder_dosya(ortam[0], zarf))[0] == 0
     kod, veri, _ = cli(capsys, "isle", "b-inceler", "--serit", "s1")
-    ihlal = "review denetlenemedi: durum_hash hesaplanamadı"
-    assert kod == 1 and veri["sonuc"] == "hata" and veri["ihlal"] == [ihlal]
+    denetlenemedi = "review denetlenemedi: git status başarısız: [gizli]"
+    assert kod == 2 and veri["sonuc"] == "hata" and veri["cikis"] == 7
+    assert veri["ihlal"] == [] and veri["devir"] == [] and veri["denetlenemedi"] == denetlenemedi
+    assert sahte_sir not in json.dumps(veri, ensure_ascii=False)
     posta = haber.Posta()
     assert posta.bul("b-inceler", veri["id"])[0] == "islenen"
     _, yol = posta.bul("yonetici", veri["cevap_id"])
     cevap = posta.oku(yol)
-    assert cevap["tur"] == "hata" and ihlal in cevap["govde"]["metin"]
-    gunluk = posta.kutu("b-inceler") / "gunluk" / f"{veri['id']}-1.log"
-    assert "reviewer cevabı" in gunluk.read_text(encoding="utf-8")
+    assert cevap["tur"] == "hata" and cevap["govde"]["cikis"] == 7
+    assert cevap["govde"]["metin"] == denetlenemedi
+    gunluk = (posta.kutu("b-inceler") / "gunluk" / f"{veri['id']}-1.log").read_text(encoding="utf-8")
+    assert "cikis: 7" in gunluk and "reviewer günlüğü" in gunluk
+    assert denetlenemedi in gunluk and sahte_sir not in gunluk
 
 
 def test_serit_koruma_muhru_ve_is_kimligi(ortam, serit, capsys, monkeypatch):
