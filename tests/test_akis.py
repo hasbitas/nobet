@@ -240,6 +240,38 @@ def test_yaz_kaydi_durum_hash_tasir(ortam, capsys):
     assert bitti.bitti_alan((d / "yaz-1.log").read_text(encoding="utf-8"), "durum_hash") == bitti.durum_hash(wt)
 
 
+def test_denetle_durum_hash_hatasi_cikis_iki(ortam, monkeypatch):
+    assert ac(ortam) == 0
+    d, _ = serit(ortam)
+
+    def ozet_hatasi(wt):
+        raise bitti.DurumHashHatasi()
+
+    monkeypatch.setattr(bitti, "durum_hash", ozet_hatasi)
+    monkeypatch.setattr(akis, "calistir", lambda *args: (0, b""))
+    monkeypatch.setattr(akis, "_kapi", lambda *args: (0, []))
+    assert akis.main(["denetle", "s1"]) == 2
+    log = (d / "bitti.log").read_text(encoding="utf-8")
+    assert bitti.bitti_alan(log, "cikis") == "125"
+    assert bitti.bitti_alan(log, "durum_hash") == ""
+
+
+def test_kaydet_commit_sonrasi_ozeti_baga_yazar(ortam):
+    assert ac(ortam) == 0
+    d, wt = serit(ortam)
+    (wt / "src" / "a.py").write_bytes(b"yeni\n")
+    komut_ozeti = bitti.komut_hash(bitti.bitti_komutu(d))
+    onceki_ozet = bitti.durum_hash(wt)
+    (d / "bitti.log").write_text(
+        f"komut_hash: {komut_ozeti}\ncikis: 0\ndurum_hash: {onceki_ozet}\n", encoding="utf-8", newline="\n",
+    )
+    assert akis.main(["kaydet", "s1", "-m", "a.py yenilendi"]) == 0
+    assert (d / "bitti-bag").read_text(encoding="utf-8").strip().split("\t") == [
+        komut_ozeti, onceki_ozet, git(wt, "rev-parse", "HEAD"), bitti.durum_hash(wt),
+    ]
+    assert bitti.bitti_gecerli(d, wt)
+
+
 def test_dongu_kapisi_kanitsiz_tekrari_reddeder(ortam, capsys):
     """Yazıcı ağacı değiştirmeden aynı raporu ikinci kez sunar: --dongu reddeder, kaydet commit atmaz."""
     assert ac(ortam) == 0
@@ -311,6 +343,35 @@ def test_reviewer_agaci_degistirirse_sayilmaz(ortam, monkeypatch, capsys):
     assert json.loads((d / "review-1.meta").read_text(encoding="utf-8"))["agac_degisti"] is True
     assert not (d / "review-1.sema").exists()
     assert (wt / "src" / "a.py").read_text(encoding="utf-8") == "reviewer yazdi\n"  # geri alınmaz, yalnız bildirilir
+
+
+@pytest.mark.parametrize("son_olcum", [False, True], ids=["once", "sonra"])
+def test_reviewer_durum_hash_hatasinda_sayilmaz(ortam, monkeypatch, son_olcum):
+    assert ac(ortam) == 0
+    d, _ = serit(ortam)
+    (d / "yazici").write_text("b-yazar\n", encoding="utf-8")
+    gercek_ozet = bitti.durum_hash
+    cagrilar = []
+
+    def ozet(wt):
+        if not son_olcum or cagrilar:
+            raise bitti.DurumHashHatasi()
+        return gercek_ozet(wt)
+
+    def reviewer(*args):
+        cagrilar.append("reviewer")
+        return 1, 0, "BULGU YOK", []
+
+    monkeypatch.setattr(bitti, "durum_hash", ozet)
+    monkeypatch.setattr(akis, "_ajan_adimi", reviewer)
+    assert akis.main(["incele", "s1"]) == 2
+    assert len(cagrilar) == int(son_olcum)
+    assert not (d / "review-1.sema").exists()
+    meta = d / "review-1.meta"
+    if son_olcum:
+        assert json.loads(meta.read_text(encoding="utf-8"))["agac_degisti"] is None
+    else:
+        assert not meta.exists()
 
 
 def test_api_reviewer(ortam, monkeypatch, capsys):

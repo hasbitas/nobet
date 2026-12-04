@@ -4,7 +4,9 @@ Gercek git depolari tmp_path altinda kurulur; calisma klasorunun git'ine dokunul
 """
 import ast
 import hashlib
+import os
 import re
+import stat
 import subprocess
 import sys
 from collections.abc import Mapping
@@ -40,11 +42,22 @@ def blob_hex(b: bytes) -> str:
     return hashlib.sha1(b"blob %d\0" % len(b) + b).hexdigest()
 
 
-def beklenen_durum(head: bytes, dosyalar: dict) -> str:
+def beklenen_durum(
+    head: bytes,
+    dosyalar: Mapping[bytes, bytes] | None = None,
+    *,
+    adaylar: Mapping[bytes, tuple[str, int, bytes] | None] | None = None,
+) -> str:
     h = hashlib.sha1()
+    if adaylar is not None:
+        h.update(b"ADAY 2\n")
+        dosyalar = {
+            ad: b"yok\0" if girdi is None else f"{girdi[0]}\0{girdi[1]:04o}\0".encode("ascii") + girdi[2]
+            for ad, girdi in adaylar.items()
+        }
     h.update(b"HEAD " + head + b"\n")
-    for ad in sorted(dosyalar):
-        h.update(b"%d:" % len(ad) + ad + b" " + blob_hex(dosyalar[ad]).encode() + b"\n")
+    for ad, icerik in sorted((dosyalar or {}).items()):
+        h.update(b"%d:" % len(ad) + ad + b" " + blob_hex(icerik).encode() + b"\n")
     return h.hexdigest()
 
 
@@ -341,7 +354,11 @@ def test_durum_hash_bagimsiz_hesapla_ile_ayni(tmp_path):
         "çay.txt".encode(): b"demli\n",
         b"alt/b.py": b"x = 1\n",
     }
-    assert durum_hash(wt) == beklenen_durum(head, beklenen)
+    adaylar = {
+        ad: ("dosya", stat.S_IMODE((wt / os.fsdecode(ad)).lstat().st_mode), icerik)
+        for ad, icerik in beklenen.items()
+    }
+    assert durum_hash(wt) == beklenen_durum(head, adaylar=adaylar)
 
 
 def test_durum_hash_izlenen_dosya_degisince(tmp_path):
@@ -381,7 +398,7 @@ def test_durum_hash_index_ten_bagimsiz(tmp_path):
     assert durum_hash(wt) == h0
 
 
-def test_durum_hash_silinen_dosya_atlanir(tmp_path):
+def test_durum_hash_silinen_dosya_iz_birakir(tmp_path):
     wt = depo_kur(tmp_path / "r")
     h0 = durum_hash(wt)
     (wt / "a.txt").unlink()
@@ -389,7 +406,9 @@ def test_durum_hash_silinen_dosya_atlanir(tmp_path):
     assert re.fullmatch(r"[0-9a-f]{40}", h1)
     assert h1 != h0
     head = head_sha(wt).encode()
-    assert h1 == beklenen_durum(head, {b".gitignore": b"ignored.txt\nbuild/\n"})
+    mod = stat.S_IMODE((wt / ".gitignore").lstat().st_mode)
+    adaylar = {b".gitignore": ("dosya", mod, b"ignored.txt\nbuild/\n"), b"a.txt": None}
+    assert h1 == beklenen_durum(head, adaylar=adaylar)
 
 
 @pytest.mark.parametrize("yol", [
@@ -622,17 +641,47 @@ def _eski_log_sonra_commit(ort):
     return d1, s2
 
 
+def _bag_satiri(ort, d1, s2, komut_h=None):
+    return f"{komut_h or ort.kh}\t{d1}\t{s2}\t{durum_hash(ort.wt)}"
+
+
 def test_bag_son_satir_eslesir_agac_temiz(ort):
     d1, s2 = _eski_log_sonra_commit(ort)
     assert ort.guncel() is False  # bag yok
-    ort.bag(f"{ort.kh}\t{d1}\t{s2}")
+    ort.bag(_bag_satiri(ort, d1, s2))
     assert ort.guncel() is True
     assert ort.gecerli() is True
 
 
-def test_bag_agac_kirli_izlenen_degisiklik(ort):
+def test_bag_eski_bicim_gecersiz(ort):
     d1, s2 = _eski_log_sonra_commit(ort)
     ort.bag(f"{ort.kh}\t{d1}\t{s2}")
+    assert ort.gecerli() is False
+
+
+def test_bag_commit_sonrasi_mod_degisimini_reddeder(ort, monkeypatch):
+    d1, s2 = _eski_log_sonra_commit(ort)
+    dosya = ort.wt / "a.txt"
+    gercek_lstat = os.lstat
+    mod = 0o644
+
+    def lstat(yol, **ayar):
+        bilgi = gercek_lstat(yol, **ayar)
+        if Path(os.fsdecode(yol)) == dosya:
+            return os.stat_result((stat.S_IFREG | mod, *bilgi[1:]))
+        return bilgi
+
+    monkeypatch.setattr(os, "lstat", lstat)
+    ort.bag(_bag_satiri(ort, d1, s2))
+    assert ort.gecerli() is True
+    mod = 0o600
+    assert git(ort.wt, "status", "--porcelain") == ""
+    assert ort.gecerli() is False
+
+
+def test_bag_agac_kirli_izlenen_degisiklik(ort):
+    d1, s2 = _eski_log_sonra_commit(ort)
+    ort.bag(_bag_satiri(ort, d1, s2))
     (ort.wt / "a.txt").write_bytes(b"kirli\n")
     assert ort.guncel() is False
     assert ort.gecerli() is False
@@ -640,14 +689,14 @@ def test_bag_agac_kirli_izlenen_degisiklik(ort):
 
 def test_bag_agac_kirli_izlenmeyen_dosya(ort):
     d1, s2 = _eski_log_sonra_commit(ort)
-    ort.bag(f"{ort.kh}\t{d1}\t{s2}")
+    ort.bag(_bag_satiri(ort, d1, s2))
     (ort.wt / "yeni.txt").write_bytes(b"x")
     assert ort.guncel() is False
 
 
 def test_bag_haric_dosyalar_agaci_kirletmez(ort):
     d1, s2 = _eski_log_sonra_commit(ort)
-    ort.bag(f"{ort.kh}\t{d1}\t{s2}")
+    ort.bag(_bag_satiri(ort, d1, s2))
     (ort.wt / "pkg" / "__pycache__").mkdir(parents=True)
     (ort.wt / "pkg" / "__pycache__" / "m.pyc").write_bytes(b"x")
     (ort.wt / "mod.pyc").write_bytes(b"x")
@@ -660,33 +709,32 @@ def test_bag_haric_dosyalar_agaci_kirletmez(ort):
 
 def test_bag_sha_head_ten_farkli(ort):
     d1, _s2 = _eski_log_sonra_commit(ort)
-    ort.bag("{}\t{}\t{}".format(ort.kh, d1, "1" * 40))
+    ort.bag(_bag_satiri(ort, d1, "1" * 40))
     assert ort.guncel() is False
 
 
 def test_bag_sha_onceki_commit(ort):
     d1, _s2 = _eski_log_sonra_commit(ort)
     s1 = git(ort.wt, "rev-parse", "HEAD~1")
-    ort.bag(f"{ort.kh}\t{d1}\t{s1}")
+    ort.bag(_bag_satiri(ort, d1, s1))
     assert ort.guncel() is False
 
 
 def test_bag_komut_hash_farkli(ort):
     d1, s2 = _eski_log_sonra_commit(ort)
-    ort.bag("{}\t{}\t{}".format("2" * 40, d1, s2))
+    ort.bag(_bag_satiri(ort, d1, s2, komut_h="2" * 40))
     assert ort.guncel() is False
 
 
 def test_bag_durum_hash_farkli(ort):
     _d1, s2 = _eski_log_sonra_commit(ort)
-    ort.bag("{}\t{}\t{}".format(ort.kh, "3" * 40, s2))
+    ort.bag(_bag_satiri(ort, "3" * 40, s2))
     assert ort.guncel() is False
 
 
 def test_bag_eslesen_satir_son_degil_onceki(ort):
     d1, s2 = _eski_log_sonra_commit(ort)
-    ort.bag(f"{ort.kh}\t{d1}\t{s2}",
-            "{}\t{}\t{}".format("4" * 40, "5" * 40, "6" * 40))
+    ort.bag(_bag_satiri(ort, d1, s2), _bag_satiri(ort, "5" * 40, "6" * 40, komut_h="4" * 40))
     assert ort.guncel() is False
     assert ort.gecerli() is False
 
@@ -694,13 +742,13 @@ def test_bag_eslesen_satir_son_degil_onceki(ort):
 def test_bag_son_satir_eslesir_oncekiler_onemsiz(ort):
     d1, s2 = _eski_log_sonra_commit(ort)
     ort.bag("{}\t{}\t{}".format("4" * 40, "5" * 40, "6" * 40),
-            f"{ort.kh}\t{d1}\t{s2}")
+            _bag_satiri(ort, d1, s2))
     assert ort.guncel() is True
 
 
 def test_bag_komut_degisti_bag_eski_komutla_eslesse_de_false(ort):
     d1, s2 = _eski_log_sonra_commit(ort)
-    ort.bag(f"{ort.kh}\t{d1}\t{s2}")
+    ort.bag(_bag_satiri(ort, d1, s2))
     (ort.is_dizini / "bitti.cmd").write_bytes(b"echo baska\n")
     assert ort.guncel() is False
 
@@ -745,7 +793,7 @@ def test_gecerli_bag_yolu_cikis_sifir_degil(ort):
     d1 = ort.log(cikis="1")
     (ort.wt / "a.txt").write_bytes(b"yeni\n")
     commit_et(ort.wt)
-    ort.bag(f"{ort.kh}\t{d1}\t{head_sha(ort.wt)}")
+    ort.bag(_bag_satiri(ort, d1, head_sha(ort.wt)))
     assert ort.guncel() is True
     assert ort.gecerli() is False
 
