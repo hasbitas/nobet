@@ -1383,6 +1383,61 @@ def test_serit_reviewer_devir_on_olcum_hatasinda_ilk_ajan_tekrarlanmaz(ortam, se
     assert list(gunlukler.glob("*.log")) == [gunluk]
 
 
+@pytest.mark.parametrize("devirde", [False, True], ids=["ilk", "devir"])
+def test_serit_muhur_alinamazsa_tamamlanan_ajan_tekrarlanmaz(ortam, serit, capsys, monkeypatch, devirde):
+    cagrilar = []
+    muhur_al = akis.muhur_al
+
+    def muhur(*args):
+        if not devirde or cagrilar:
+            raise PermissionError("mühür okunamadı")
+        return muhur_al(*args)
+
+    def ajan_kos(hedef, *args):
+        cagrilar.append(hedef.profil)
+        return haber.Yanit(7, "rate limit", "ilk reviewer günlüğü", True)
+
+    monkeypatch.setattr(akis, "muhur_al", muhur)
+    monkeypatch.setattr(haber, "adaptor_kos", ajan_kos)
+    capsys.readouterr()
+    zarf = taslak(is_id="s1", alici={"profil": None, "rol": "reviewer"}, yazici="a-yazar")
+    kod, giden, _ = cli(capsys, "gonder", gonder_dosya(ortam[0], zarf))
+    assert kod == 0
+    kod, veri, hata = cli(capsys, "isle", "b-inceler", "--serit", "s1")
+    assert kod == 2
+    posta = haber.Posta()
+    assert posta.bul("b-inceler", giden["id"])[0] == ("islenen" if devirde else "gelen")
+    if devirde:
+        assert cagrilar == ["b-inceler"] and not hata
+        assert veri["cikis"] == 7 and veri["ihlal"] == []
+        assert "mühür alınamadı" in veri["denetlenemedi"] and "c-inceler" in veri["denetlenemedi"]
+        gunluk = posta.kutu("b-inceler") / "gunluk" / f"{giden['id']}-1.log"
+        assert "ilk reviewer günlüğü" in gunluk.read_text(encoding="utf-8")
+        assert cli(capsys, "isle", "b-inceler", "--serit", "s1")[1]["sonuc"] == "bos"
+    else:
+        assert cagrilar == [] and veri is None and "mühür alınamadı" in hata
+
+
+def test_serit_muhur_dogrulanamazsa_ajan_gunlugu_korunur(ortam, serit, capsys, monkeypatch):
+    def muhur_hatasi(_):
+        raise OSError("mühür okunamadı")
+
+    monkeypatch.setattr(akis, "muhur_dogrula", muhur_hatasi)
+    monkeypatch.setattr(haber, "adaptor_kos", lambda *args: haber.Yanit(7, "cevap", "ajan günlüğü", True))
+    capsys.readouterr()
+    zarf = taslak(is_id="s1", alici={"profil": None, "rol": "reviewer"}, yazici="a-yazar")
+    assert cli(capsys, "gonder", gonder_dosya(ortam[0], zarf))[0] == 0
+    kod, veri, hata = cli(capsys, "isle", "b-inceler", "--serit", "s1")
+    assert kod == 2 and not hata and veri["sonuc"] == "hata" and veri["cikis"] == 7
+    assert veri["ihlal"] == [] and veri["devir"] == [] and "mühür doğrulanamadı" in veri["denetlenemedi"]
+    posta = haber.Posta()
+    assert posta.bul("b-inceler", veri["id"])[0] == "islenen"
+    _, yol = posta.bul("yonetici", veri["cevap_id"])
+    assert posta.oku(yol)["govde"]["cikis"] == 7
+    gunluk = (posta.kutu("b-inceler") / "gunluk" / f"{veri['id']}-1.log").read_text(encoding="utf-8")
+    assert "ajan günlüğü" in gunluk and veri["denetlenemedi"] in gunluk
+
+
 def test_serit_koruma_muhru_ve_is_kimligi(ortam, serit, capsys, monkeypatch):
     tmp = ortam[0]
     d = serit[0]

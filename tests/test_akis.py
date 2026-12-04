@@ -374,6 +374,27 @@ def test_reviewer_durum_hash_hatasinda_sayilmaz(ortam, monkeypatch, son_olcum):
         assert not meta.exists()
 
 
+def test_reviewer_son_olcumde_git_baslatilamazsa_sayilmaz(ortam, monkeypatch, capsys):
+    assert ac(ortam) == 0
+    d, _ = serit(ortam)
+    (d / "yazici").write_text("b-yazar\n", encoding="utf-8")
+
+    def git_baslat(argv, **kwargs):
+        assert argv[0] == "git" and argv[3] == "status"
+        raise FileNotFoundError("Git başlatılamadı")
+
+    def reviewer(*args):
+        monkeypatch.setattr(akis.subprocess, "run", git_baslat)
+        return 1, 0, "BULGU YOK", []
+
+    monkeypatch.setattr(akis, "_ajan_adimi", reviewer)
+    assert akis.main(["incele", "s1"]) == 2
+    meta = json.loads((d / "review-1.meta").read_text(encoding="utf-8"))
+    assert meta["agac_degisti"] is None and meta["cikis"] == 0
+    assert "review denetlenemedi" in capsys.readouterr().out
+    assert not (d / "review-1.sema").exists()
+
+
 def test_api_reviewer(ortam, monkeypatch, capsys):
     gelen = {}
 

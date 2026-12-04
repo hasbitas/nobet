@@ -966,9 +966,15 @@ def _kos_korumali(hedef, istem, dizin, sure, serit):
             once = akis._agac_ozeti(wt)
         except akis.AkisHatasi as e:
             return None, [], temizle(f"review denetlenemedi; ajan çalıştırılmadı: {e}")
-    muhur = akis.muhur_al(d, wt)
+    try:
+        muhur = akis.muhur_al(d, wt)
+    except (akis.AkisHatasi, OSError) as e:
+        return None, [], temizle(f"denetlenemedi; ajan çalıştırılmadı: mühür alınamadı: {e}")
     yanit = adaptor_kos(hedef, istem, wt, sure)
-    ihlal = akis.muhur_dogrula(muhur)
+    try:
+        ihlal = akis.muhur_dogrula(muhur)
+    except (akis.AkisHatasi, OSError) as e:
+        return yanit, [], temizle(f"denetlenemedi: mühür doğrulanamadı: {e}")
     if ihlal:
         with contextlib.redirect_stdout(io.StringIO()):
             akis._koruma_yaz(d, f"haber-{hedef.rol}", ihlal)

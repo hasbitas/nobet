@@ -319,7 +319,8 @@ Cevap maskelenir, terminal kaçışları atılır, sınırda kesilir.
 **nobet-akis ile (isteğe bağlı).** `isle --serit AD` ajanı şeridin worktree'sinde çalıştırır ve akış kabuğunun
 korumasını uygular: iş dizini, git config ve hook'lar mühürlenir; ajan değiştirirse geri yazılır ve
 `koruma.ihlal`'e işlenir (`denetle`/`kaydet` reddeder). Reviewer worktree'yi değiştirirse cevap `hata` olur.
-`nobet-akis` komutlarının davranışı değişmez.
+`nobet-akis incele` son ağaç ölçümünü yapamazsa (örneğin Git başlatılamazsa), `review-N.meta`'ya
+`"agac_degisti": null` yazar, review'i saymaz ve `2` ile çıkar. `null`, ağacın değişmediği anlamına gelmez.
 
 ```toml
 [haber]
