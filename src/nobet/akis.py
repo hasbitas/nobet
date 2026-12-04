@@ -355,12 +355,14 @@ def fark_metni(wt, taban, ozet=False):
 
 
 def _agac_ozeti(wt):
-    durum = _git(wt, "status", "--porcelain", "--", ".", *_HARIC)
     try:
+        durum = _git(wt, "status", "--porcelain", "--", ".", *_HARIC)
         dh = bitti.durum_hash(wt)
+        return _git(wt, "rev-parse", "HEAD"), durum, dh
     except bitti.DurumHashHatasi:
         raise AkisHatasi("durum_hash hesaplanamadı") from None
-    return _git(wt, "rev-parse", "HEAD"), durum, dh
+    except OSError as e:
+        raise AkisHatasi(f"ağaç özeti alınamadı: {e}") from None
 
 
 def _kapi(d, wt):

@@ -294,8 +294,10 @@ link); aynı kimlik ikinci kez yazılmaz, eşzamanlı yeniden gönderimde de: ka
 dosyası üzerinde işletim sistemi kilidiyle verilir. Bu dosya silinmemelidir; kilit 10 saniyede alınamazsa `gonder`
 hata verir, zarf yazılmaz (yeniden denenebilir). Posta kökünün bulunduğu dosya sistemi dosya kilidini
 desteklemelidir (desteklemiyorsa `gonder` hata verir). `isle` zarfı tek rename ile `isleniyor/`'a alır, iki işleyici
-aynı zarfı alamaz; işlenemezse (denetlenemedi) `gelen/`'e döner (bu geri kuyruk, kilit meşgulse kısa süre
-bekleyebilir). Diske yalnız maskeli `govde` yazılır; ajan
+aynı zarfı alamaz. İlk ajan başlamadan ölçüm başarısız olursa zarf `gelen/`'e döner ve yeniden denenebilir
+(kilit meşgulse geri kuyruk kısa süre bekleyebilir). Bir ajan çalıştıktan sonra ölçüm başarısız olursa
+(kota devrinde sonraki ajanın ön ölçümü dahil) günlük korunur, hata cevabı yazılır ve zarf `islenen/`'de
+kalır; yeniden çalıştırılmaz. Diske yalnız maskeli `govde` yazılır; ajan
 günlükleri `gunluk/<id>-N.log` maskelidir. Sembolik bağ olan kutu ya da zarf dosyası okunmaz.
 
 **Yönlendirme** (`ayar.toml` profilleri, `nobet.profil` ile):
