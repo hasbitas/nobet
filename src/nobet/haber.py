@@ -959,15 +959,27 @@ def _kos_korumali(hedef, istem, dizin, sure, serit):
     if serit is None:
         return adaptor_kos(hedef, istem, dizin, sure), []
     d, wt = serit
-    once = akis._agac_ozeti(wt) if hedef.rol == "reviewer" else None
+    once = None
+    if hedef.rol == "reviewer":
+        try:
+            once = akis._agac_ozeti(wt)
+        except akis.AkisHatasi as e:
+            hata = f"review denetlenemedi; ajan çalıştırılmadı: {e}"
+            return Yanit(2, hata, hata, False), []
     muhur = akis.muhur_al(d, wt)
     yanit = adaptor_kos(hedef, istem, wt, sure)
     ihlal = akis.muhur_dogrula(muhur)
     if ihlal:
         with contextlib.redirect_stdout(io.StringIO()):
             akis._koruma_yaz(d, f"haber-{hedef.rol}", ihlal)
-    if once is not None and akis._agac_ozeti(wt) != once:
-        ihlal.append("reviewer worktree'yi değiştirdi (geri alınmadı)")
+    if once is not None:
+        try:
+            sonra = akis._agac_ozeti(wt)
+        except akis.AkisHatasi as e:
+            ihlal.append(f"review denetlenemedi: {e}")
+        else:
+            if sonra != once:
+                ihlal.append("reviewer worktree'yi değiştirdi (geri alınmadı)")
     return yanit, ihlal
 
 

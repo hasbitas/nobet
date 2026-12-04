@@ -1274,6 +1274,51 @@ def test_serit_reviewer_agaci_degistirirse_cevap_sayilmaz(ortam, serit, capsys, 
     assert (wt / "src" / "a.py").read_text() == "reviewer yazdi\n"  # geri alınmaz, bildirilir
 
 
+def test_serit_reviewer_onceki_ozet_hatasinda_baslamaz(ortam, serit, capsys, monkeypatch):
+    def ozet_hatasi(_):
+        raise akis.bitti.DurumHashHatasi()
+
+    def ajan_kos(*args):
+        pytest.fail("İlk ölçüm başarısızken reviewer çalıştırıldı")
+
+    monkeypatch.setattr(akis.bitti, "durum_hash", ozet_hatasi)
+    monkeypatch.setattr(haber, "adaptor_kos", ajan_kos)
+    capsys.readouterr()
+    zarf = taslak(is_id="s1", alici={"profil": None, "rol": "reviewer"}, yazici="a-yazar")
+    assert cli(capsys, "gonder", gonder_dosya(ortam[0], zarf))[0] == 0
+    kod, veri, _ = cli(capsys, "isle", "b-inceler", "--serit", "s1")
+    assert kod == 1 and veri["sonuc"] == "hata" and veri["cikis"] == 2
+    posta = haber.Posta()
+    assert posta.bul("b-inceler", veri["id"])[0] == "islenen"
+    _, yol = posta.bul("yonetici", veri["cevap_id"])
+    cevap = posta.oku(yol)
+    assert cevap["tur"] == "hata" and "durum_hash hesaplanamadı" in cevap["govde"]["metin"]
+
+
+def test_serit_reviewer_sonraki_ozet_hatasinda_gunluk_ve_cevap_yazilir(ortam, serit, capsys, monkeypatch):
+    def ozet_hatasi(_):
+        raise akis.bitti.DurumHashHatasi()
+
+    def ajan_kos(*args):
+        monkeypatch.setattr(akis.bitti, "durum_hash", ozet_hatasi)
+        return haber.Yanit(0, "reviewer cevabı", "reviewer cevabı", False)
+
+    monkeypatch.setattr(haber, "adaptor_kos", ajan_kos)
+    capsys.readouterr()
+    zarf = taslak(is_id="s1", alici={"profil": None, "rol": "reviewer"}, yazici="a-yazar")
+    assert cli(capsys, "gonder", gonder_dosya(ortam[0], zarf))[0] == 0
+    kod, veri, _ = cli(capsys, "isle", "b-inceler", "--serit", "s1")
+    ihlal = "review denetlenemedi: durum_hash hesaplanamadı"
+    assert kod == 1 and veri["sonuc"] == "hata" and veri["ihlal"] == [ihlal]
+    posta = haber.Posta()
+    assert posta.bul("b-inceler", veri["id"])[0] == "islenen"
+    _, yol = posta.bul("yonetici", veri["cevap_id"])
+    cevap = posta.oku(yol)
+    assert cevap["tur"] == "hata" and ihlal in cevap["govde"]["metin"]
+    gunluk = posta.kutu("b-inceler") / "gunluk" / f"{veri['id']}-1.log"
+    assert "reviewer cevabı" in gunluk.read_text(encoding="utf-8")
+
+
 def test_serit_koruma_muhru_ve_is_kimligi(ortam, serit, capsys, monkeypatch):
     tmp = ortam[0]
     d = serit[0]
