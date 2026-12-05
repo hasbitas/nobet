@@ -31,11 +31,34 @@ _HARIC = (
 
 # Yazıcının .git/config'i güvenilmez: fsmonitor/hook komut çalıştırır, fsmonitor değişikliği gizler.
 _GIT_GUVENLI = ("-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "core.hooksPath=" + os.devnull)
+_KOD_CITI = re.compile(r"^([ \t]*)(`{3,}|~{3,})(.*)$")
 
 
 def _metin(yol: Path) -> str:
     # Text mode'un Windows CRLF dönüşümünü özellikle kullanma.
     return yol.read_bytes().decode("utf-8")
+
+
+def sozlesme_kod_araliklari(satirlar):
+    """Kod aralıklarını (ilk satır, son satır, etiket) olarak, sıfır tabanlı döndür."""
+    acilis = None
+    for sira, satir in enumerate(satirlar):
+        cit = _KOD_CITI.match(satir)
+        if not cit:
+            continue
+        girinti, isaret, etiket = cit.groups()
+        if len(girinti.expandtabs(4)) >= 4:
+            if acilis is None:
+                yield sira, sira, None
+        elif acilis is None:
+            if isaret[0] == "`" and "`" in etiket:
+                raise BozukBitti(f"sözleşme satır {sira + 1}: geçersiz kod çiti etiketi")
+            acilis = (sira, isaret, etiket.rstrip())
+        elif isaret[0] == acilis[1][0] and len(isaret) >= len(acilis[1]) and not etiket.strip():
+            yield acilis[0], sira, acilis[2]
+            acilis = None
+    if acilis is not None:
+        raise BozukBitti(f"sözleşme satır {acilis[0] + 1}: kapanmamış kod çiti")
 
 
 def bitti_komutu(is_dizini: Path) -> str:
@@ -47,18 +70,13 @@ def bitti_komutu(is_dizini: Path) -> str:
         kaynak = is_dizini / "sozlesme.md"
         if not kaynak.is_file():
             raise BittiYok("Bitti komutu yok")
-        satirlar = _metin(kaynak).split("\n")
-        for bas, satir in enumerate(satirlar):
-            if re.fullmatch(r"```bitti[\t\r\v\f ]*", satir):
-                break
-        else:
-            raise BittiYok("Sözleşmede bitti bloğu yok")
-        for son in range(bas + 1, len(satirlar)):
-            if re.fullmatch(r"```[\t\r\v\f ]*", satirlar[son]):
+        satirlar = _metin(kaynak).removeprefix("\ufeff").split("\n")
+        komut = None
+        for bas, son, etiket in sozlesme_kod_araliklari(satirlar):
+            if komut is None and etiket == "bitti" and satirlar[bas].startswith(("`", "~")):
                 komut = "\n".join(satirlar[bas + 1 : son])
-                break
-        else:
-            raise BozukBitti("Bitti bloğu kapanmamış")
+        if komut is None:
+            raise BittiYok("Sözleşmede bitti bloğu yok")
     komut = komut.rstrip("\n")
     if not komut.strip():
         raise BozukBitti("Bitti komutu boş")
@@ -199,15 +217,45 @@ def durum_hash(worktree: Path) -> str:
         raise DurumHashHatasi("Durum hash'i hesaplanamadı") from hata
 
 
-def bitti_alan(log_metni: str, alan: str) -> str | None:
-    """Yalnız log başlığındaki ilk tam alan eşleşmesini döndür."""
-    onek = alan + ": "
+def _baslik_satirlari(log_metni: str):
     for satir in log_metni.split("\n"):
         if satir == "" or satir.startswith("komut|"):
             break
+        yield satir
+
+
+def bitti_alan(log_metni: str, alan: str) -> str | None:
+    """Yalnız log başlığındaki ilk tam alan eşleşmesini döndür."""
+    onek = alan + ": "
+    for satir in _baslik_satirlari(log_metni):
         if satir.startswith(onek):
             return satir[len(onek) :]
     return None
+
+
+def sozlesme_hash(is_dizini: Path) -> str:
+    """Bitti komutundan bağımsız olarak sözleşmenin tamamını bağla."""
+    try:
+        return hashlib.sha256((is_dizini / "sozlesme.md").read_bytes()).hexdigest()
+    except FileNotFoundError:
+        return "-"
+
+
+def olumlu_log(is_dizini: Path, log: str) -> bool:
+    """Komut ve varsa zorunlu maddelerin güncel, olumlu sonucu."""
+    zorunlu = {"sonuc", "cikis", "komut_hash", "sozlesme_hash", "durum_hash"}
+    alanlar = {}
+    for satir in _baslik_satirlari(log):
+        alan, _, deger = satir.partition(":")
+        alan = alan.strip()
+        if alan in zorunlu:
+            if alan in alanlar or not satir.startswith(alan + ": "):
+                return False
+            alanlar[alan] = deger[1:]
+    return (alanlar.keys() == zorunlu and alanlar["sonuc"] == "GEÇTİ" and alanlar["cikis"] == "0"
+            and re.fullmatch(r"[0-9a-f]{40}", alanlar["durum_hash"]) is not None
+            and alanlar["komut_hash"] == komut_hash(bitti_komutu(is_dizini))
+            and alanlar["sozlesme_hash"] == sozlesme_hash(is_dizini))
 
 
 def bitti_guncel(is_dizini: Path, worktree: Path) -> bool:
@@ -237,10 +285,8 @@ def bitti_guncel(is_dizini: Path, worktree: Path) -> bool:
 
 
 def bitti_gecerli(is_dizini: Path, worktree: Path) -> bool:
-    """Güncel kanıtın çıkış kodu tam olarak 0 ise True; hatada False."""
+    """Güncel aday ve olumlu denetim kanıtı varsa True; hatada False."""
     try:
-        return bitti_guncel(is_dizini, worktree) and bitti_alan(
-            _metin(is_dizini / "bitti.log"), "cikis"
-        ) == "0"
+        return olumlu_log(is_dizini, _metin(is_dizini / "bitti.log")) and bitti_guncel(is_dizini, worktree)
     except Exception:  # noqa: BLE001  # tek hatalı girdi koşuyu durdurmamalı
         return False
