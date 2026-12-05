@@ -199,12 +199,17 @@ def durum_hash(worktree: Path) -> str:
         raise DurumHashHatasi("Durum hash'i hesaplanamadı") from hata
 
 
-def bitti_alan(log_metni: str, alan: str) -> str | None:
-    """Yalnız log başlığındaki ilk tam alan eşleşmesini döndür."""
-    onek = alan + ": "
+def _baslik_satirlari(log_metni: str):
     for satir in log_metni.split("\n"):
         if satir == "" or satir.startswith("komut|"):
             break
+        yield satir
+
+
+def bitti_alan(log_metni: str, alan: str) -> str | None:
+    """Yalnız log başlığındaki ilk tam alan eşleşmesini döndür."""
+    onek = alan + ": "
+    for satir in _baslik_satirlari(log_metni):
         if satir.startswith(onek):
             return satir[len(onek) :]
     return None
@@ -218,29 +223,21 @@ def sozlesme_hash(is_dizini: Path) -> str:
         return "-"
 
 
-def madde_denetimi_gerekli(is_dizini: Path) -> bool:
-    """Numaralı madde veya açık bir madde bölümü varsa madde denetimi gerekir."""
-    try:
-        metin = _metin(is_dizini / "sozlesme.md").removeprefix("\ufeff")
-    except FileNotFoundError:
-        return False
-    kod_blogu = False
-    for satir in metin.splitlines():
-        if satir.lstrip().startswith("```"):
-            kod_blogu = not kod_blogu
-        elif not kod_blogu and re.match(r"^(?:\d+[.)]\s|#{1,6}\s+.*madde)", satir, re.IGNORECASE):
-            return True
-    return False
-
-
 def olumlu_log(is_dizini: Path, log: str) -> bool:
     """Komut ve varsa zorunlu maddelerin güncel, olumlu sonucu."""
-    if bitti_alan(log, "cikis") != "0" or bitti_alan(log, "komut_hash") != komut_hash(bitti_komutu(is_dizini)):
-        return False
-    sonuc = bitti_alan(log, "sonuc")
-    if sonuc is None:
-        return not madde_denetimi_gerekli(is_dizini)
-    return sonuc == "GEÇTİ" and bitti_alan(log, "sozlesme_hash") == sozlesme_hash(is_dizini)
+    zorunlu = {"sonuc", "cikis", "komut_hash", "sozlesme_hash", "durum_hash"}
+    alanlar = {}
+    for satir in _baslik_satirlari(log):
+        alan, _, deger = satir.partition(":")
+        alan = alan.strip()
+        if alan in zorunlu:
+            if alan in alanlar or not satir.startswith(alan + ": "):
+                return False
+            alanlar[alan] = deger[1:]
+    return (alanlar.keys() == zorunlu and alanlar["sonuc"] == "GEÇTİ" and alanlar["cikis"] == "0"
+            and re.fullmatch(r"[0-9a-f]{40}", alanlar["durum_hash"]) is not None
+            and alanlar["komut_hash"] == komut_hash(bitti_komutu(is_dizini))
+            and alanlar["sozlesme_hash"] == sozlesme_hash(is_dizini))
 
 
 def bitti_guncel(is_dizini: Path, worktree: Path) -> bool:

@@ -1,0 +1,166 @@
+"""K1 review bulgularının regresyonları."""
+
+import pytest
+from test_akis import git, ortam, serit
+
+from nobet import akis, bitti
+
+__all__ = ["ortam"]
+
+
+@pytest.fixture
+def serit_ac(ortam, monkeypatch):
+    tmp, repo, sozlesme, *_ = ortam
+    rapor = tmp / "rapor.md"
+    rapor.write_text("bitti: KARŞILANDI | kanıt: `bitti-kontrol` → çıkış 0\n", encoding="utf-8")
+    monkeypatch.setattr(akis, "calistir", lambda *args: (0, b""))
+
+    def ac(metin="```bitti\nbitti-kontrol\n```\n"):
+        sozlesme.write_text(metin, encoding="utf-8")
+        sonuc = akis.main(["ac", str(repo), "s1", "--sahiplik", "src/**", "--sozlesme", str(sozlesme)])
+        return sonuc, ["denetle", "s1", "--rapor", str(rapor)]
+
+    return ac
+
+
+def _kanitla(ortam, denetim, *, commit):
+    dizin, worktree = serit(ortam)
+    if commit:
+        (worktree / "src" / "a.py").write_bytes(b"degisti\n")
+    assert akis.main(denetim) == 0
+    assert akis.main(["kaydet", "s1", "-m", "Doğrulanmış aday"]) == 0
+    return dizin, worktree
+
+
+def test_tabandaki_bos_serit_teslim_olmaz(ortam, serit_ac, capsys):
+    sonuc, denetim = serit_ac()
+    assert sonuc == 0
+    dizin, worktree = _kanitla(ortam, denetim, commit=False)
+    assert git(worktree, "rev-parse", "HEAD") == (dizin / "taban").read_text(encoding="utf-8").strip()
+    assert akis.main(["kapat", "s1"]) == 0
+    assert (dizin / "durum-isaret").read_bytes().strip() in (b"dogrulandi", b"taslak")
+    assert "görev: done" not in capsys.readouterr().out
+
+
+def test_logda_zorunlu_alanlar_birlikte_ve_tekil(tmp_path):
+    (tmp_path / "bitti.cmd").write_bytes(b"bitti-kontrol\n")
+    alanlar = ["sonuc: GEÇTİ", "cikis: 0", f"komut_hash: {bitti.komut_hash('bitti-kontrol')}",
+               f"durum_hash: {'a' * 40}", "sozlesme_hash: -"]
+    tam = "\n".join(alanlar) + "\n"
+    assert bitti.olumlu_log(tmp_path, tam)
+    for alan in alanlar:
+        assert not bitti.olumlu_log(tmp_path, tam.replace(alan + "\n", ""))
+        assert not bitti.olumlu_log(tmp_path, tam + alan + "\n")
+    assert not bitti.olumlu_log(tmp_path, "\n".join(alanlar[1:-1]))
+    assert not bitti.olumlu_log(tmp_path, tam.replace("a" * 40, "bozuk"))
+
+
+@pytest.mark.parametrize(("olcum", "cikis"), [(124, 0), (akis.KomutKesintisi.ZAMAN_ASIMI, 2)])
+def test_madde_124_cikisi_ile_zaman_asimi_farkli(ortam, serit_ac, monkeypatch, olcum, cikis):
+    sonuc, denetim = serit_ac("## Maddeler\n1. `madde-kontrol` → çıkış 124\n\n```bitti\nbitti-kontrol\n```\n")
+    assert sonuc == 0
+    rapor = ortam[0] / "rapor.md"
+    rapor.write_text("madde 1: KARŞILANDI | kanıt: `madde-kontrol` → çıkış 124\n"
+                     + rapor.read_text(encoding="utf-8"), encoding="utf-8")
+    monkeypatch.setattr(akis, "calistir", lambda argv, *args: (olcum if argv[-1] == "madde-kontrol" else 0, b""))
+    dizin, worktree = serit(ortam)
+    assert akis.main(denetim) == cikis
+    assert bitti.bitti_gecerli(dizin, worktree) == (cikis == 0)
+    assert (dizin / "madde.log").read_bytes() == (b"1\t124\t124\n" if cikis == 0 else b"")
+    if cikis:
+        assert "zaman aşımı" in (dizin / "madde-cikti.log").read_text(encoding="utf-8")
+        assert bitti.bitti_alan((dizin / "bitti.log").read_text(encoding="utf-8"), "sonuc") == akis.OLCULMEDI
+
+
+@pytest.mark.parametrize("maddeler", [
+    "## Maddeler\n1. `madde-kontrol` → çıkış 0.5\n",
+    "## Maddeler\n1. `madde-kontrol` → çıkış 256\n",
+    "  ## Maddeler\n  1. `madde-kontrol` → çıkış 0\n",
+    "## Maddeler\n1. `madde-kontrol` → çıkış 0\n- Numarasız kontrol\n",
+])
+def test_ac_ve_denetle_ayni_bozuk_sozlesmeyi_reddeder(ortam, serit_ac, maddeler):
+    bozuk = maddeler + "\n```bitti\nbitti-kontrol\n```\n"
+    assert serit_ac(bozuk)[0] == 2
+    sonuc, denetim = serit_ac()
+    assert sonuc == 0
+    dizin, worktree = serit(ortam)
+    (dizin / "sozlesme.md").write_text(bozuk, encoding="utf-8")
+    assert akis.main(denetim) == 2
+    assert not bitti.bitti_gecerli(dizin, worktree)
+
+
+@pytest.mark.parametrize(("origin", "ana"), [(True, "trunk"), (False, "main")])
+def test_ana_dal_gecici_dal_degil(ortam, serit_ac, capsys, origin, ana):
+    repo = ortam[1]
+    git(repo, "switch", "-c", "deneme")
+    git(repo, "branch", "-f", "main", "HEAD")
+    if origin:
+        git(repo, "branch", "trunk")
+        git(repo, "update-ref", "refs/remotes/origin/trunk", "HEAD")
+        git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+    sonuc, denetim = serit_ac()
+    assert sonuc == 0
+    dizin, _ = _kanitla(ortam, denetim, commit=True)
+    assert (dizin / "ana-dal").read_text(encoding="utf-8").strip() == f"refs/heads/{ana}"
+    git(repo, "merge", "--ff-only", "nobet/s1")
+    assert akis.main(["kapat", "s1"]) == 0
+    assert (dizin / "durum-isaret").read_bytes() == b"dogrulandi\n"
+    git(repo, "switch", ana)
+    git(repo, "merge", "--ff-only", "nobet/s1")
+    assert akis.main(["durum", "s1"]) == 0
+    assert "görev: done" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("eski_serit", [False, True])
+def test_belirsiz_ana_dal_uyarir_ve_teslim_etmez(ortam, serit_ac, capsys, eski_serit):
+    repo = ortam[1]
+    git(repo, "branch", "-m", "deneme")
+    if not eski_serit:
+        git(repo, "switch", "--detach")
+    sonuc, denetim = serit_ac()
+    assert sonuc == 0
+    if not eski_serit:
+        assert "ana dal belirlenemedi" in capsys.readouterr().err
+    dizin, _ = _kanitla(ortam, denetim, commit=True)
+    if eski_serit:
+        (dizin / "ana-dal").unlink()
+        git(repo, "merge", "--ff-only", "nobet/s1")
+    assert akis.main(["kapat", "s1"]) == 0
+    assert "ana dal belirlenemedi" in capsys.readouterr().err
+    assert (dizin / "durum-isaret").read_bytes() == b"dogrulandi\n"
+
+
+def test_durum_birlesmemis_dal_ile_cozulemeyen_refi_ayirir(ortam, serit_ac, capsys):
+    sonuc, denetim = serit_ac()
+    assert sonuc == 0
+    dizin, _ = _kanitla(ortam, denetim, commit=True)
+    assert akis.main(["kapat", "s1"]) == 0
+    assert akis.main(["durum", "s1"]) == 0
+    capsys.readouterr()
+    (dizin / "ana-dal").write_bytes(b"refs/heads/silinmis\n")
+    assert akis.main(["durum", "s1"]) == 2
+    cikti = capsys.readouterr()
+    assert "görev: done" not in cikti.out
+    assert "merge-base (çıkış 128)" in cikti.err and "refs/heads/silinmis" in cikti.err
+
+
+@pytest.mark.parametrize("neden", ["bitti-zaman-asimi", "son-ozet"])
+def test_denetlenemeyen_bitti_veya_son_ozet_cikis_iki(ortam, serit_ac, monkeypatch, neden):
+    sonuc, denetim = serit_ac()
+    assert sonuc == 0
+    if neden == "bitti-zaman-asimi":
+        monkeypatch.setattr(akis, "calistir", lambda *args: (akis.KomutKesintisi.ZAMAN_ASIMI, b""))
+    else:
+        asil_ozet = bitti.durum_hash
+        olcumler = []
+
+        def ozet(worktree):
+            if olcumler:
+                raise bitti.DurumHashHatasi("Son ölçüm hatası")
+            olcumler.append(worktree)
+            return asil_ozet(worktree)
+
+        monkeypatch.setattr(bitti, "durum_hash", ozet)
+    assert akis.main(denetim) == 2
+    dizin, _ = serit(ortam)
+    assert bitti.bitti_alan((dizin / "bitti.log").read_text(encoding="utf-8"), "sonuc") == akis.OLCULMEDI

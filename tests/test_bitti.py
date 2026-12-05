@@ -82,6 +82,10 @@ def head_sha(yol: Path) -> str:
 
 def log_yaz(is_dizini: Path, komut_h, cikis, durum, govde_komut="echo hi", ekstra=""):
     metin = "tarih: 2026-11-04T10:00:00+03:00\n"
+    # K1 (2026-12-05): yeni log biçimi
+    sozlesme = is_dizini / "sozlesme.md"
+    sozlesme_ozeti = hashlib.sha256(sozlesme.read_bytes()).hexdigest() if sozlesme.is_file() else "-"
+    metin += f"sonuc: GEÇTİ\nsozlesme_hash: {sozlesme_ozeti}\n"
     if komut_h is not None:
         metin += f"komut_hash: {komut_h}\n"
     if cikis is not None:

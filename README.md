@@ -126,7 +126,8 @@ nobet-akis durum   <ad>  |  nobet-akis kabul <ad> <yol>...  |  nobet-akis profil
 - **ac** önce yan etkisiz doğrular (şerit adı, glob'lar, sözleşme biçimi, bitti komutu var mı, kabul hedefi test
   dosyası mı), sonra `nobet-taban/<ad>` ve `nobet/<ad>` dallarını, worktree'yi (varsayılan: repo'nun yanında
   `<repo>-nobet-<ad>`) ve iş dizinini açar. `--kabul` kaynağı worktree'ye kopyalanır ve hash'iyle dondurulur.
-  Herhangi bir adım düşerse açılan her şey geri alınır.
+  Herhangi bir adım düşerse açılan her şey geri alınır. Ana dal `origin/HEAD`'in gösterdiği dal (varsa yerel
+  karşılığı), yoksa yerel `main`/`master`, yoksa ana worktree'nin açılıştaki dalıdır. Hiçbiri yoksa teslim yapılamaz.
 - **yaz** istemi brief + sahiplik + sözleşme + rapor biçiminden kurar. Ajan worktree'de, stdin'siz (ya da istem
   stdin'den), `NOBET_AKIS_SURE` zaman aşımıyla ve **sırsız ortamla** (`gizli.temiz_ortam`; gerekenler yalnız
   `NOBET_ORTAM_IZIN` ile açılır; sağlayıcının kendi anahtarı da buna dahil) çalışır. Zaman aşımında yalnız bu
@@ -139,7 +140,8 @@ nobet-akis durum   <ad>  |  nobet-akis kabul <ad> <yol>...  |  nobet-akis profil
   `bitti.log` -> `madde-kos` -> son yazıcı raporuna `rapor` (geçerse `rapor-N.md`). Kapı ihlali bitti'yi kırmızı
   yapar; "KARŞILANDI" diyen rapor da böylece reddedilir. Denetlenemeyen adım çıkış 2'dir. `--dongu` ya da
   `ayar.toml`'da `[dongu] akis_denetle = true` ile yazıcı denemeleri [döngü kapısından](#döngü-kapısı-nobet-dongu)
-  da geçer; döngü bitti'yi kırmızı yapar, `kaydet` commit atmaz. Varsayılan kapalıdır.
+  da geçer; döngü bitti'yi kırmızı yapar, `kaydet` commit atmaz. Varsayılan kapalıdır. Zaman aşımı, süreç gerçekten
+  beklenen kodla çıkmış gibi sayılmaz. Eski biçimli `bitti.log` kanıtları için `denetle` yeniden çalıştırılmalıdır.
 - **incele** farkı (commit'li, commit'lenmemiş, yeni dosyalar; gerçek index'e dokunmadan) isteme koyar. Reviewer
   `profil.reviewer_adaylari` ile önce başka sağlayıcıdan seçilir; aynı sağlayıcı yalnız bilgi olarak
   `review-N.meta`'ya yazılır. Reviewer worktree'yi değiştirirse review sayılmaz (değişiklik geri alınmaz,
@@ -151,8 +153,10 @@ nobet-akis durum   <ad>  |  nobet-akis kabul <ad> <yol>...  |  nobet-akis profil
   → **KABUL EDİLDİ** (`teslim`, görev `done`). Doğrulama için güncel bitti kanıtı ve varsa sözleşmedeki tüm
   zorunlu maddeler **GEÇTİ** olmalı; **KALDI** sonucu **ÖLÇÜLMEDİ**'ye göre önceliklidir. Madde bölümü veya
   numaralı madde yoksa `bitti` tek zorunlu kontroldür; açıkça tanımlanmış boş madde bölümü ölçülmemiş sayılır.
-  Teslim için ayrıca doğrulanan şerit commit'i açılışta kaydedilen ana dalın geçmişinde olmalı. `durum`
-  bunu yeniden denetler; sonradan birleşirse `kapat` işareti günceller. Eski `teslim` işareti tek başına kanıt değildir.
+  Teslim için şeridin tabandan sonra ürettiği doğrulanmış commit ana dalın geçmişinde olmalı (`git merge-base
+  --is-ancestor`); commit kimliğini değiştiren squash/rebase birleştirmeleri bu koşulu sağlamaz. Worktree açıkken
+  `durum` birleşmeyi değerlendirmez; teslim kapanışta değerlendirilir. Kapanıştan sonra `durum` birleşmeyi yeniden
+  denetler; `kapat` işareti günceller. Eski `teslim` işareti tek başına kanıt değildir.
 
 **Ajan komutu.** Model ya da firma adı kodda yoktur. Profil adı `ayar.toml`'daki model metnidir; komut o modelin
 `[[saglayici]]` girdisinden gelir:
