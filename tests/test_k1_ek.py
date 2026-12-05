@@ -3,7 +3,7 @@
 import pytest
 from test_akis import git, ortam, serit
 
-from nobet import akis, bitti
+from nobet import akis, bitti, kapi
 
 __all__ = ["ortam"]
 
@@ -42,6 +42,23 @@ def test_tabandaki_bos_serit_teslim_olmaz(ortam, serit_ac, capsys):
     assert "görev: done" not in capsys.readouterr().out
 
 
+def test_ana_dali_ileri_saran_bos_serit_teslim_olmaz(ortam, serit_ac, capsys):
+    repo = ortam[1]
+    sonuc, denetim = serit_ac()
+    assert sonuc == 0
+    (repo / "src" / "a.py").write_bytes(b"ana dal ilerledi\n")
+    git(repo, "add", "src/a.py")
+    git(repo, "commit", "-qm", "Ana dal değişikliği")
+    ana_commit = git(repo, "rev-parse", "HEAD")
+    dizin, worktree = serit(ortam)
+    git(worktree, "merge", "--ff-only", ana_commit)
+    _kanitla(ortam, denetim, commit=False)
+    assert not (dizin / "kaydet.log").exists()
+    assert akis.main(["kapat", "s1"]) == 0
+    assert (dizin / "durum-isaret").read_bytes() == b"dogrulandi\n"
+    assert "görev: done" not in capsys.readouterr().out
+
+
 def test_logda_zorunlu_alanlar_birlikte_ve_tekil(tmp_path):
     (tmp_path / "bitti.cmd").write_bytes(b"bitti-kontrol\n")
     alanlar = ["sonuc: GEÇTİ", "cikis: 0", f"komut_hash: {bitti.komut_hash('bitti-kontrol')}",
@@ -77,6 +94,7 @@ def test_madde_124_cikisi_ile_zaman_asimi_farkli(ortam, serit_ac, monkeypatch, o
     "## Maddeler\n1. `madde-kontrol` → çıkış 256\n",
     "  ## Maddeler\n  1. `madde-kontrol` → çıkış 0\n",
     "## Maddeler\n1. `madde-kontrol` → çıkış 0\n- Numarasız kontrol\n",
+    "## Maddeler\n\n## Kabul maddeleri\n1. `madde-kontrol` → çıkış 0\n",
 ])
 def test_ac_ve_denetle_ayni_bozuk_sozlesmeyi_reddeder(ortam, serit_ac, maddeler):
     bozuk = maddeler + "\n```bitti\nbitti-kontrol\n```\n"
@@ -87,6 +105,43 @@ def test_ac_ve_denetle_ayni_bozuk_sozlesmeyi_reddeder(ortam, serit_ac, maddeler)
     (dizin / "sozlesme.md").write_text(bozuk, encoding="utf-8")
     assert akis.main(denetim) == 2
     assert not bitti.bitti_gecerli(dizin, worktree)
+
+
+@pytest.mark.parametrize("cit", ["```metin\n", "````metin\n```\n", "~~~metin\n```\n"])
+def test_kapanmamis_cit_maddeleri_gizleyemez(ortam, serit_ac, capsys, cit):
+    sozlesme = "```bitti\nbitti-kontrol\n```\n" + cit + "## Maddeler\n1. `madde-kontrol` → çıkış 0\n"
+    assert serit_ac(sozlesme)[0] == 2
+    assert "kapanmamış kod çiti" in capsys.readouterr().out
+    sonuc, denetim = serit_ac()
+    assert sonuc == 0
+    dizin, worktree = serit(ortam)
+    assert akis.main(denetim) == 0
+    (dizin / "sozlesme.md").write_text(sozlesme, encoding="utf-8")
+    assert akis.main(denetim) == 2
+    assert "kapanmamış kod çiti" in capsys.readouterr().err
+    assert not bitti.bitti_gecerli(dizin, worktree)
+
+
+def test_virgullu_oksuz_komut_iki_dogrulayicida_da_reddedilir(serit_ac):
+    sozlesme = "## Maddeler\n1. `madde-kontrol`, çıkış 0\n\n```bitti\nbitti-kontrol\n```\n"
+    assert kapi.sozlesme_dogrula(sozlesme)
+    assert serit_ac(sozlesme)[0] == 2
+
+
+def test_noktali_cikis_ve_madde_bolumu_disindaki_ornekler_gecer(ortam, serit_ac):
+    sozlesme = ("````metin\n```\n## Örnek Maddeler\n```\n````\n"
+                "## Maddeler\n1. `madde-kontrol` → çıkış 0.\n"
+                "## Notlar\nÖrnek: `ornek-kontrol`, çıkış 0\n2. `ornek-kontrol` → çıkış 99\n"
+                "```bitti\nbitti-kontrol\n```\n")
+    sonuc, denetim = serit_ac(sozlesme)
+    assert sonuc == 0
+    dizin, worktree = serit(ortam)
+    assert kapi.calisir_maddeler(dizin) == {1: ("madde-kontrol", 0)}
+    rapor = ortam[0] / "rapor.md"
+    rapor.write_text("madde 1: KARŞILANDI | kanıt: `madde-kontrol` → çıkış 0\n"
+                     + rapor.read_text(encoding="utf-8"), encoding="utf-8")
+    assert akis.main(denetim) == 0
+    assert bitti.bitti_gecerli(dizin, worktree)
 
 
 @pytest.mark.parametrize(("origin", "ana"), [(True, "trunk"), (False, "main")])

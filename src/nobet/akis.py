@@ -56,7 +56,7 @@ KORUMA = "koruma.ihlal"
 GECTI, KALDI, OLCULMEDI = "GEÇTİ", "KALDI", "ÖLÇÜLMEDİ"
 ASAMALAR = {"taslak": ("TASLAK", None), "dogrulandi": ("DOĞRULANDI", "waiting"),
             "teslim": ("KABUL EDİLDİ", "done")}
-CIKISLI_MADDE = re.compile(r"`([^`]+)`\s*(→|⇒|->|=>)?\s*[çc][ıi]k[ıi][şs]\b\s*:?\s*(\S*)", re.IGNORECASE)
+CIKISLI_MADDE = re.compile(r"`([^`]+)`\s*(?:(→|⇒|->|=>)|[,:])?\s*[çc][ıi]k[ıi][şs]\b\s*:?\s*(\S*)", re.IGNORECASE)
 
 
 class AkisHatasi(Exception):
@@ -441,13 +441,10 @@ def _ana_dal_bul(repo, acilis_dali=""):
 def _sozlesme_ayristir(metin):
     """(Madde bölümü var mı, {numara: (komut, çıkış) veya ölçülemeyen madde için None})."""
     bolum, tumu = [], []
-    seviye, madde_bolumu, kod_blogu = None, False, False
-    for sira, satir in enumerate(metin.splitlines(), 1):
+    seviye, madde_bolumu = None, False
+    for sira, satir in kapi.kod_disi_satirlar(metin):
         duz = satir.lstrip()
-        if duz.startswith("```"):
-            kod_blogu = not kod_blogu
-            continue
-        if kod_blogu or not duz:
+        if not duz:
             continue
         baslik = kapi.BASLIK.match(duz)
         if baslik:
@@ -460,6 +457,8 @@ def _sozlesme_ayristir(metin):
             if seviye is not None and baslik_seviyesi <= seviye:
                 seviye = None
             if seviye is None and madde_basligi:
+                if madde_bolumu:
+                    raise AkisHatasi(f"sözleşme satır {sira}: birden fazla madde bölümü")
                 seviye, madde_bolumu = baslik_seviyesi, True
             continue
         numara = kapi.NUMARALI.match(satir)
@@ -468,7 +467,7 @@ def _sozlesme_ayristir(metin):
             tumu.append(madde)
             if seviye is not None:
                 bolum.append(madde)
-        elif seviye is not None or CIKISLI_MADDE.search(satir):
+        elif seviye is not None:
             raise AkisHatasi(f"sözleşme satır {sira}: tanınmayan madde biçimi (girintisiz 'N.' veya 'N)' bekleniyor)")
     maddeler = {}
     for no, madde_metni in bolum if madde_bolumu else tumu:
@@ -481,6 +480,7 @@ def _sozlesme_ayristir(metin):
             maddeler[no] = None
             continue
         komut, ok, cikis = komutlar[0].groups()
+        cikis = cikis.removesuffix(".")
         if len(komutlar) != 1 or not komut.strip() or not ok or not re.fullmatch(r"[0-9]{1,3}", cikis) or int(cikis) > 255:
             raise AkisHatasi(f"madde {no}: geçersiz komut veya çıkış kodu (beklenen: `komut` → çıkış 0–255)")
         maddeler[no] = (komut.strip(), int(cikis))
@@ -501,7 +501,7 @@ def ac(repo, ad, sahiplik, test_izni=(), sozlesme=None, bitti_komut=None, kabull
         metin = Path(sozlesme).read_text(encoding="utf-8-sig")
         try:
             _sozlesme_ayristir(metin)
-        except AkisHatasi as hata:
+        except (AkisHatasi, kapi.Denetlenemedi) as hata:
             print(f"sozlesme_hata: {hata}")
             raise AkisHatasi("sözleşme biçimi hatalı; şerit açılmadı") from None
         kayit["sozlesme.md"] = metin
@@ -906,6 +906,14 @@ def _ata_mi(repo, onceki, sonraki):
     raise AkisHatasi(f"git merge-base (çıkış {sonuc.returncode}): {hata}")
 
 
+def _kaydedilen_commit_mi(dizin, sha):
+    try:
+        kayitlar = (dizin / "kaydet.log").read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        return False
+    return any(satir.partition("\t")[2] == sha for satir in kayitlar)
+
+
 def _kapali_asama(d, ana, dal):
     try:
         sha, log_hash = _oku(d, "kapat-kanit").split("\t")
@@ -922,7 +930,7 @@ def _kapali_asama(d, ana, dal):
     if dal_sha is not None and dal_sha != sha:
         return "taslak"
     taban = _oku(d, "taban")
-    if sha == taban:
+    if sha == taban or not _kaydedilen_commit_mi(d, sha):
         return "dogrulandi" if dal_sha else "taslak"
     if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", taban):
         raise AkisHatasi("şerit taban commit kaydı bozuk")

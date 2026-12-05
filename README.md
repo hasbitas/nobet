@@ -153,7 +153,7 @@ nobet-akis durum   <ad>  |  nobet-akis kabul <ad> <yol>...  |  nobet-akis profil
   → **KABUL EDİLDİ** (`teslim`, görev `done`). Doğrulama için güncel bitti kanıtı ve varsa sözleşmedeki tüm
   zorunlu maddeler **GEÇTİ** olmalı; **KALDI** sonucu **ÖLÇÜLMEDİ**'ye göre önceliklidir. Madde bölümü veya
   numaralı madde yoksa `bitti` tek zorunlu kontroldür; açıkça tanımlanmış boş madde bölümü ölçülmemiş sayılır.
-  Teslim için şeridin tabandan sonra ürettiği doğrulanmış commit ana dalın geçmişinde olmalı (`git merge-base
+  Teslim için doğrulanmış commit `kaydet` ile bu şeritte oluşturulmuş ve ana dalın geçmişinde olmalı (`git merge-base
   --is-ancestor`); commit kimliğini değiştiren squash/rebase birleştirmeleri bu koşulu sağlamaz. Worktree açıkken
   `durum` birleşmeyi değerlendirmez; teslim kapanışta değerlendirilir. Kapanıştan sonra `durum` birleşmeyi yeniden
   denetler; `kapat` işareti günceller. Eski `teslim` işareti tek başına kanıt değildir.

@@ -328,25 +328,39 @@ CALISIR = re.compile(r"`([^`]+)`\s*(?:→|⇒|->|=>)\s*[çc][ıi]k[ıi][şs]\s*:
 CIKIS_IZI = re.compile(r"`[^`]+`\s*[,:]?\s*[çc][ıi]k[ıi][şs]\s*:?\s*\d", re.IGNORECASE)
 NUMARALI = re.compile(r"^(\d+)[.)]\s")
 BASLIK = re.compile(r"^(#{1,6})\s+(.*)$")
+_KOD_CITI = re.compile(r"^[ \t]*(`{3,}|~{3,})(.*)$")
+
+
+def kod_disi_satirlar(metin):
+    """Satır numarasıyla kod dışı satırlar; kapanış aynı türde ve en az açılış kadar uzun olmalı."""
+    acilis = None
+    for sira, satir in enumerate(metin.splitlines(), 1):
+        cit = _KOD_CITI.match(satir)
+        if acilis is not None:
+            if cit and cit[1][0] == acilis[1][0] and len(cit[1]) >= len(acilis[1]) and not cit[2].strip():
+                acilis = None
+        elif cit:
+            acilis = (sira, cit[1])
+        else:
+            yield sira, satir
+    if acilis is not None:
+        raise Denetlenemedi(f"sözleşme satır {acilis[0]}: kapanmamış kod çiti")
 
 
 def _ayristir(metin):
     """(madde bölümündeki satırlar, bütün numaralı satırlar, madde başlığı var mı). Kod çitleri atlanır;
     madde bölümü "madde" geçen başlıkla açılır, aynı ya da üst seviye başlıkla kapanır (alt başlık kapatmaz).
     Numaralı satır: satır başında `N.` ya da `N)` (girintili alt liste sayılmaz)."""
-    bolum, hepsi, seviye, cit, baslik = [], [], None, False, False
-    for satir in metin.splitlines():
-        if satir.lstrip().startswith("```"):
-            cit = not cit
-            continue
-        if cit:
-            continue
+    bolum, hepsi, seviye, baslik = [], [], None, False
+    for sira, satir in kod_disi_satirlar(metin):
         b = BASLIK.match(satir)
         if b:
             lv = len(b.group(1))
             if seviye is not None and lv <= seviye:
                 seviye = None
             if seviye is None and re.search(r"madde", b.group(2), re.IGNORECASE):
+                if baslik:
+                    raise Denetlenemedi(f"sözleşme satır {sira}: birden fazla madde bölümü")
                 seviye, baslik = lv, True
             continue
         m = NUMARALI.match(satir)
@@ -366,7 +380,10 @@ def _maddeler(metin):
 def sozlesme_dogrula(metin):
     """Sözleşme biçim hataları: aynı numara iki kez (hangisinin madde olduğu belirsiz) ve
     "çıkış N" yazıp "`komut` → çıkış N" biçimine uymayan madde (sessizce koşulmazdı)."""
-    maddeler = _maddeler(metin)
+    try:
+        maddeler = _maddeler(metin)
+    except Denetlenemedi as hata:
+        return [str(hata)]
     hatalar = []
     sayilar = [n for n, _ in maddeler]
     for n in sorted({n for n in sayilar if sayilar.count(n) > 1}):

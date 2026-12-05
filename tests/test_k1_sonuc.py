@@ -52,7 +52,7 @@ def _kapat(worktree, capsys):
 
 def _denetim_hazirla(ortam, maddeler, rapor_maddeleri="", *, bitti_komutu="grep -q yeni src/a.py"):
     tmp, _, sozlesme, *_ = ortam
-    baslik = f"# Sözleşme\n## Maddeler\n{maddeler}\n" if maddeler else ""
+    baslik = f"# Sözleşme\n## Maddeler\n{maddeler}\n" if maddeler is not None else ""
     sozlesme.write_text(f"{baslik}```bitti\n{bitti_komutu}\n```\n", encoding="utf-8", newline="\n")
     rapor = tmp / "k1-rapor.md"
     rapor.write_text(
@@ -71,11 +71,12 @@ def _aday_kaydet(capsys):
     [
         ("1. Eksik dosya: `test -f src/eksik.py` → çıkış 0\n", "test -f src/eksik.py"),
         ("1. a.py var: `test -f src/a.py` → çıkış 0\n2. Zorunlu el kontrolü.\n", "test -f src/a.py"),
+        ("", None),
     ],
-    ids=["kaldi", "olculmedi"],
+    ids=["kaldi", "olculmedi", "bos"],
 )
 def test_gp5_dogrulanmamis_sozlesme_kanit_sayilmaz(ortam, kabuksuz_kosum, capsys, maddeler, rapor_komutu):
-    rapor_maddesi = f"madde 1: KARŞILANDI | kanıt: `{rapor_komutu}` → çıkış 0\n"
+    rapor_maddesi = f"madde 1: KARŞILANDI | kanıt: `{rapor_komutu}` → çıkış 0\n" if rapor_komutu else ""
     denetle = _denetim_hazirla(ortam, maddeler, rapor_maddesi)
     dizin, worktree = _aday_yaz(ortam, capsys)
     git(worktree, "add", "--", "src/a.py", "tests/test_kabul.py")
@@ -91,6 +92,9 @@ def test_gp5_dogrulanmamis_sozlesme_kanit_sayilmaz(ortam, kabuksuz_kosum, capsys
     git(worktree, "restore", "--source=HEAD", "--staged", "--worktree", "--", "src/a.py")
     assert not git(worktree, "status", "--porcelain")
     temiz_denetim = akis.main(denetle)
+    if not maddeler:
+        log = (dizin / "bitti.log").read_text(encoding="utf-8")
+        assert bitti.bitti_alan(log, "sonuc") == "ÖLÇÜLMEDİ"
     _kapat(worktree, capsys)
     isaret = _durum_isareti(dizin)
 
@@ -126,7 +130,7 @@ def test_kaldi_olculmediye_onceliklidir(ortam, kabuksuz_kosum, capsys):
 
 
 def test_yalniz_bitti_blogu_yesilken_dogrulandi(ortam, kabuksuz_kosum, capsys):
-    denetle = _denetim_hazirla(ortam, "")
+    denetle = _denetim_hazirla(ortam, None)
     dizin, worktree = _aday_yaz(ortam, capsys)
 
     assert akis.main(denetle) == 0, capsys.readouterr()
