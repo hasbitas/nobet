@@ -210,6 +210,39 @@ def bitti_alan(log_metni: str, alan: str) -> str | None:
     return None
 
 
+def sozlesme_hash(is_dizini: Path) -> str:
+    """Bitti komutundan bağımsız olarak sözleşmenin tamamını bağla."""
+    try:
+        return hashlib.sha256((is_dizini / "sozlesme.md").read_bytes()).hexdigest()
+    except FileNotFoundError:
+        return "-"
+
+
+def madde_denetimi_gerekli(is_dizini: Path) -> bool:
+    """Numaralı madde veya açık bir madde bölümü varsa madde denetimi gerekir."""
+    try:
+        metin = _metin(is_dizini / "sozlesme.md").removeprefix("\ufeff")
+    except FileNotFoundError:
+        return False
+    kod_blogu = False
+    for satir in metin.splitlines():
+        if satir.lstrip().startswith("```"):
+            kod_blogu = not kod_blogu
+        elif not kod_blogu and re.match(r"^(?:\d+[.)]\s|#{1,6}\s+.*madde)", satir, re.IGNORECASE):
+            return True
+    return False
+
+
+def olumlu_log(is_dizini: Path, log: str) -> bool:
+    """Komut ve varsa zorunlu maddelerin güncel, olumlu sonucu."""
+    if bitti_alan(log, "cikis") != "0" or bitti_alan(log, "komut_hash") != komut_hash(bitti_komutu(is_dizini)):
+        return False
+    sonuc = bitti_alan(log, "sonuc")
+    if sonuc is None:
+        return not madde_denetimi_gerekli(is_dizini)
+    return sonuc == "GEÇTİ" and bitti_alan(log, "sozlesme_hash") == sozlesme_hash(is_dizini)
+
+
 def bitti_guncel(is_dizini: Path, worktree: Path) -> bool:
     """İçerik özeti veya son commit bağı güncelse True; hatada False."""
     try:
@@ -237,10 +270,8 @@ def bitti_guncel(is_dizini: Path, worktree: Path) -> bool:
 
 
 def bitti_gecerli(is_dizini: Path, worktree: Path) -> bool:
-    """Güncel kanıtın çıkış kodu tam olarak 0 ise True; hatada False."""
+    """Güncel aday ve olumlu denetim kanıtı varsa True; hatada False."""
     try:
-        return bitti_guncel(is_dizini, worktree) and bitti_alan(
-            _metin(is_dizini / "bitti.log"), "cikis"
-        ) == "0"
+        return olumlu_log(is_dizini, _metin(is_dizini / "bitti.log")) and bitti_guncel(is_dizini, worktree)
     except Exception:  # noqa: BLE001  # tek hatalı girdi koşuyu durdurmamalı
         return False

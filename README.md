@@ -147,7 +147,12 @@ nobet-akis durum   <ad>  |  nobet-akis kabul <ad> <yol>...  |  nobet-akis profil
 - **kapat** yalnız kayıttaki worktree bu repoya kayıtlı, ana çalışma ağacı değil ve dalı `nobet/<ad>` ise çalışır;
   commit'lenmemiş değişiklikte durur. İçerideki sembolik bağ/junction'lar önce yalnız bağ olarak kaldırılır
   (hedefe inilmez), worktree yalnız `git worktree remove` ile kalkar; kalkmazsa elle silme yapılmaz, bildirilir.
-  Yeşil ve güncel bitti kanıtı varsa `durum-isaret` = `teslim`.
+  Aşamalar: **TASLAK** (`durum-isaret` yok veya `taslak`) → **DOĞRULANDI** (`dogrulandi`, görev `waiting`)
+  → **KABUL EDİLDİ** (`teslim`, görev `done`). Doğrulama için güncel bitti kanıtı ve varsa sözleşmedeki tüm
+  zorunlu maddeler **GEÇTİ** olmalı; **KALDI** sonucu **ÖLÇÜLMEDİ**'ye göre önceliklidir. Madde bölümü veya
+  numaralı madde yoksa `bitti` tek zorunlu kontroldür; açıkça tanımlanmış boş madde bölümü ölçülmemiş sayılır.
+  Teslim için ayrıca doğrulanan şerit commit'i açılışta kaydedilen ana dalın geçmişinde olmalı. `durum`
+  bunu yeniden denetler; sonradan birleşirse `kapat` işareti günceller. Eski `teslim` işareti tek başına kanıt değildir.
 
 **Ajan komutu.** Model ya da firma adı kodda yoktur. Profil adı `ayar.toml`'daki model metnidir; komut o modelin
 `[[saglayici]]` girdisinden gelir:

@@ -52,6 +52,9 @@ YER_TUTUCULAR = ("istem", "worktree", "model", "cikti", "rol")
 _YER = re.compile(r"\{([A-Za-z_]+)\}")
 FARK_SINIRI = 200_000
 KORUMA = "koruma.ihlal"
+GECTI, KALDI, OLCULMEDI = "GEÇTİ", "KALDI", "ÖLÇÜLMEDİ"
+ASAMALAR = {"taslak": ("TASLAK", None), "dogrulandi": ("DOĞRULANDI", "waiting"),
+            "teslim": ("KABUL EDİLDİ", "done")}
 
 
 class AkisHatasi(Exception):
@@ -448,7 +451,8 @@ def ac(repo, ad, sahiplik, test_izni=(), sozlesme=None, bitti_komut=None, kabull
     kabul = [_kabul_cifti(k) for k in kabuller]
 
     ust = _git(Path(repo), "rev-parse", "--show-toplevel")
-    ana = Path(_worktree_listesi(ust)[0][0])
+    ana_yol, ana_dal = _worktree_listesi(ust)[0]
+    ana = Path(ana_yol)
     taban = _git(ust, "rev-parse", "--verify", "HEAD^{commit}")
     dal, taban_dal = f"nobet/{ad}", f"nobet-taban/{ad}"
     for b in (dal, taban_dal):
@@ -477,7 +481,7 @@ def ac(repo, ad, sahiplik, test_izni=(), sozlesme=None, bitti_komut=None, kabull
         olusan.append(dal)
         _git(ust, "worktree", "add", "-q", "-b", dal, str(wt), taban)
         for ad_, icerik in {"repo": f"{ana}\n", "worktree": f"{wt}\n", "taban": f"{taban}\n",
-                            "dal": f"{dal}\n", **kayit}.items():
+                            "dal": f"{dal}\n", "ana-dal": f"{ana_dal}\n", **kayit}.items():
             _yaz(d / ad_, icerik)
         for kaynak, hedef in kabul:
             (wt / hedef).parent.mkdir(parents=True, exist_ok=True)
@@ -583,10 +587,36 @@ def _dongu(d, ayar_):
     return satirlar, bool(s.ihlaller), False
 
 
+def _toplam(sonuclar):
+    if KALDI in sonuclar:
+        return KALDI
+    return GECTI if sonuclar and all(sonuc == GECTI for sonuc in sonuclar) else OLCULMEDI
+
+
+def _madde_sonucu(d):
+    kosulan = kapi.madde_log_oku(d / "madde.log")
+    komutlar = kapi.calisir_maddeler(d)
+    sonuclar = []
+    for no in kapi.sozlesme_maddeleri(d):
+        komut, beklenen = komutlar.get(no, ("", None))
+        olcum = kosulan.get(no)
+        if olcum is None or olcum[1] != beklenen:
+            sonuc = OLCULMEDI
+        elif olcum[0] != beklenen:
+            sonuc = KALDI
+        else:
+            sonuc = OLCULMEDI if kapi.anlamsiz_komut(komut) else GECTI
+        sonuclar.append(sonuc)
+        print(f"madde {no}: {sonuc}")
+    return _toplam(sonuclar)
+
+
 def denetle(ad, rapor_yolu=None, dongu_kapisi=None):
-    """Sıra (fail-closed): bitti komutu -> durum özeti -> sert kapı -> [döngü kapısı] -> bitti.log ->
-    sözleşme komutları -> rapor. dongu_kapisi None ise ayar.toml [dongu] akis_denetle karar verir."""
+    """Bitti, sert kapı, sözleşme ve rapor geçmeden olumlu kanıt yazma."""
     d, wt = serit(ad)
+    log_yolu = d / "bitti.log"
+    _yaz(log_yolu, f"sonuc: {OLCULMEDI}\n")
+    sozlesme = bitti.sozlesme_hash(d)
     dongu_ayari = dongu.ayar_oku()
     if dongu_kapisi is None:
         dongu_kapisi = dongu_ayari.akis_denetle
@@ -595,6 +625,7 @@ def denetle(ad, rapor_yolu=None, dongu_kapisi=None):
     except (bitti.BittiYok, bitti.BozukBitti) as e:
         raise AkisHatasi(f"bitti komutu: {e}") from None
     kod, out = calistir(["sh", "-c", komut], wt, _sirsiz_ortam(), None, _sure("NOBET_BITTI_SURE", "15m"))
+    komut_sonuc = GECTI if kod == 0 else (OLCULMEDI if kod in (124, 127) else KALDI)
     baslik, denetlenemedi = [], False
     try:
         dh = bitti.durum_hash(wt)
@@ -619,14 +650,25 @@ def denetle(ad, rapor_yolu=None, dongu_kapisi=None):
         kod = 1
     kuyruk = maskele(out.decode("utf-8", "replace"), os.environ).splitlines()[-20:]
     log = (f"tarih: {_simdi()}\nkomut_hash: {bitti.komut_hash(komut)}\ncikis: {kod}\ndurum_hash: {dh}\n"
-           + "".join(s + "\n" for s in baslik) + "\n"
+           f"sozlesme_hash: {sozlesme}\n" + "".join(s + "\n" for s in baslik) + "\n"
            + "".join("komut| " + s + "\n" for s in komut.split("\n"))
            + "".join("cikti| " + s + "\n" for s in kuyruk))
-    _yaz(d / "bitti.log", log)
+    kapi_sonuc = KALDI if kk == 1 or koruma or dongu_var else (OLCULMEDI if denetlenemedi else GECTI)
+    bitti_sonuc = _toplam([komut_sonuc, kapi_sonuc])
+    bekleyen_sonuc = _toplam([bitti_sonuc, OLCULMEDI])
+    _yaz(log_yolu, f"sonuc: {bekleyen_sonuc}\n" + log)
     print(f"bitti: çıkış {kod}")
     if denetlenemedi:
+        print(f"denetle: {bekleyen_sonuc}")
         return 2
     kapi.madde_kos(d, wt)
+    madde_sonuc = _madde_sonucu(d) if bitti.madde_denetimi_gerekli(d) else GECTI
+    try:
+        aday_guncel = bitti.durum_hash(wt) == dh and bitti.sozlesme_hash(d) == sozlesme and bitti.bitti_komutu(d) == komut
+    except (bitti.DurumHashHatasi, bitti.BittiYok, bitti.BozukBitti):
+        aday_guncel = False
+    if not aday_guncel:
+        print("denetle: aday ya da sözleşme değişti; yeniden denetle")
     rapor_f = Path(rapor_yolu) if rapor_yolu else _son_rapor(d)
     if rapor_f is None or not rapor_f.is_file() or not rapor_f.read_text(encoding="utf-8", errors="replace").strip():
         print("rapor_hata: yazıcı raporu yok (nobet-akis yaz ya da --rapor)")
@@ -635,14 +677,15 @@ def denetle(ad, rapor_yolu=None, dongu_kapisi=None):
         kopya = d / f".rapor-{os.getpid()}.md"
         shutil.copyfile(rapor_f, kopya)
         try:
-            rs = kapi.rapor(d, kopya, bitti.bitti_gecerli(d, wt), str(d / "madde.log"), "yazici")
+            rs = kapi.rapor(d, kopya, bitti_sonuc == GECTI and aday_guncel, str(d / "madde.log"), "yazici")
         except BaseException:
             kopya.unlink(missing_ok=True)
             raise
         kapi.rapor_kaydet(d, kopya) if rs == 0 else kopya.unlink(missing_ok=True)
-    sonuc = 0 if kod == 0 and kk == 0 and rs == 0 and not koruma and not dongu_var else 1
-    print("denetle: " + ("geçti" if sonuc == 0 else "REDDEDİLDİ"))
-    return sonuc
+    sonuc = _toplam([bitti_sonuc, madde_sonuc, OLCULMEDI if rs or not aday_guncel else GECTI])
+    _yaz(log_yolu, f"sonuc: {sonuc}\n" + log)
+    print(f"denetle: {sonuc}")
+    return 0 if sonuc == GECTI else 1
 
 
 REVIEW_SABLONU = """Kod incelemesi yap. DOSYA DEĞİŞTİRME, commit atma.
@@ -754,20 +797,61 @@ def kaydet(ad, mesaj):
     return 0
 
 
+def _asama_yazdir(isaret):
+    asama, gorev = ASAMALAR[isaret]
+    print(f"aşama: {asama}")
+    if gorev:
+        print(f"görev: {gorev}")
+
+
+def _kapali_asama(d, ana, dal):
+    try:
+        sha, log_hash = _oku(d, "kapat-kanit").split("\t")
+        log = (d / "bitti.log").read_bytes().decode("utf-8")
+        if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha) or bitti.komut_hash(log) != log_hash:
+            return "taslak"
+        if _koruma_ihlalleri(d) or not bitti.olumlu_log(d, log):
+            return "taslak"
+    except (AkisHatasi, bitti.BittiYok, bitti.BozukBitti, OSError, ValueError):
+        return "taslak"
+    dal_ref = f"refs/heads/{dal}"
+    dal_refleri = _git(ana, "for-each-ref", "--format=%(refname) %(objectname)", dal_ref)
+    dal_sha = dict(satir.split(" ", 1) for satir in dal_refleri.splitlines()).get(dal_ref)
+    if dal_sha is not None and dal_sha != sha:
+        return "taslak"
+    ana_dal = _oku(d, "ana-dal")
+    if ana_dal.startswith("refs/heads/") and ana_dal != dal_ref:
+        birlesme = subprocess.run(["git", "-C", str(ana), "merge-base", "--is-ancestor", sha, ana_dal],
+                                 capture_output=True, check=False)
+        if birlesme.returncode == 0:
+            return "teslim"
+    return "dogrulandi" if dal_sha else "taslak"
+
+
 def durum(ad):
-    d, wt = serit(ad)
+    d, wt = serit(ad, worktree_olmali=False)
     taban = _oku(d, "taban")
-    print(f"şerit: {ad}\nworktree: {wt}\ndal: {_oku(d, 'dal')}\ntaban: {taban}")
+    dal = _oku(d, "dal")
+    print(f"şerit: {ad}\nworktree: {wt}\ndal: {dal}\ntaban: {taban}")
+    if not os.path.lexists(wt):
+        _asama_yazdir(_kapali_asama(d, Path(_oku(d, "repo")), dal))
+        return 0
+    if not (wt / ".git").exists():
+        raise AkisHatasi(f"worktree yok: {wt}")
     print(fark_metni(wt, taban, ozet=True) or "(fark yok)")
-    for s in _koruma_ihlalleri(d):
+    koruma = _koruma_ihlalleri(d)
+    for s in koruma:
         print("koruma_ihlal: " + s)
+    yesil = bitti.bitti_gecerli(d, wt) and not koruma
     if not (d / "bitti.log").is_file():
         print("bitti: koşulmadı")
-    elif bitti.bitti_gecerli(d, wt):
+    elif yesil:
         print("bitti: yeşil ve güncel")
     else:
         print("bitti: " + ("güncel ama kırmızı" if bitti.bitti_guncel(d, wt) else "güncel değil"))
-    return _kapi(d, wt)[0]
+    kod = _kapi(d, wt)[0]
+    _asama_yazdir("dogrulandi" if yesil and kod == 0 else "taslak")
+    return kod
 
 
 def _baglari_kaldir(wt):
@@ -798,9 +882,13 @@ def kapat(ad):
     if kayitlar and _ayni_yol(kayitlar[0][0], wt):
         raise AkisHatasi("ana çalışma ağacı kaldırılmaz; şerit kaydı bozuk")
     eslesen = [k for k in kayitlar[1:] if _ayni_yol(k[0], wt)]
+    _yaz(d / "durum-isaret", "taslak\n")
     if not os.path.lexists(wt):
         _git(ana, "worktree", "prune")
         print("worktree zaten yok")
+        isaret = _kapali_asama(d, ana, dal)
+        _yaz(d / "durum-isaret", isaret + "\n")
+        _asama_yazdir(isaret)
         return 0
     if wt.is_symlink():
         raise AkisHatasi(f"{wt} sembolik bağ; dokunmadım")
@@ -808,13 +896,19 @@ def kapat(ad):
         raise AkisHatasi(f"{wt} bu repoya kayıtlı bir worktree değil; dokunmadım")
     if eslesen[0][1] != f"refs/heads/{dal}":
         raise AkisHatasi(f"worktree dalı şeridinki değil ({eslesen[0][1] or 'ayrık HEAD'}); dokunmadım")
-    kanit = False
+    (d / "kapat-kanit").unlink(missing_ok=True)
+    if not (d / "ana-dal").is_file():
+        _yaz(d / "ana-dal", kayitlar[0][1] + "\n")
+    kanit = ""
     if wt.is_dir():
         kalan = _git(wt, "status", "--porcelain", "--", ".", *_HARIC)
         if kalan:
             print("commit'lenmemiş değişiklik var, kaldırmadım (önce nobet-akis kaydet):\n" + kalan)
             return 1
-        kanit = bitti.bitti_gecerli(d, wt)
+        if not _koruma_ihlalleri(d) and bitti.bitti_gecerli(d, wt) and _kapi(d, wt)[0] == 0:
+            sha = _git(wt, "rev-parse", "HEAD")
+            log = (d / "bitti.log").read_bytes().decode("utf-8")
+            kanit = f"{sha}\t{bitti.komut_hash(log)}\n"
         _baglari_kaldir(wt)
     r = subprocess.run(["git", "-C", str(ana), "worktree", "remove", "--force", str(wt)],
                        capture_output=True, check=False)
@@ -825,8 +919,11 @@ def kapat(ad):
         return 1
     _git(ana, "worktree", "prune")
     if kanit:
-        _yaz(d / "durum-isaret", "teslim\n")
-    print(f"worktree kaldırıldı; dal {dal} duruyor" + (" (teslim: yeşil bitti kanıtı)" if kanit else ""))
+        _yaz(d / "kapat-kanit", kanit)
+    isaret = _kapali_asama(d, ana, dal)
+    _yaz(d / "durum-isaret", isaret + "\n")
+    print(f"worktree kaldırıldı; dal {dal} duruyor")
+    _asama_yazdir(isaret)
     return 0
 
 

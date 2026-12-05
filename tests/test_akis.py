@@ -146,11 +146,18 @@ def test_mutlu_yol(ortam, capsys):
     assert akis.main(["kaydet", "s1", "-m", "a.py yenilendi"]) == 0
     assert akis.main(["kapat", "s1"]) == 0, capsys.readouterr().out
     assert not wt.exists()
-    assert (d / "durum-isaret").read_text(encoding="utf-8").strip() == "teslim"
+    assert (d / "durum-isaret").read_text(encoding="utf-8").strip() == "dogrulandi"  # K1 karar 6 (2026-12-05)
+    capsys.readouterr()
+    assert akis.main(["durum", "s1"]) == 0
+    assert "görev: waiting" in capsys.readouterr().out  # K1 karar 6 (2026-12-05)
     assert git(repo, "show", "nobet/s1:src/a.py") == "yeni"
     assert git(repo, "show", "nobet/s1:tests/test_kabul.py").startswith("def test_kabul")
     # Ana çalışma ağacı değişmedi.
     assert (repo / "src" / "a.py").read_text(encoding="utf-8") == "eski\n"
+    git(repo, "merge", "--no-ff", "--no-edit", "nobet/s1")
+    assert akis.main(["kapat", "s1"]) == 0
+    assert (d / "durum-isaret").read_text(encoding="utf-8").strip() == "teslim"  # K1 karar 6 (2026-12-05)
+    assert "görev: done" in capsys.readouterr().out  # K1 karar 6 (2026-12-05)
 
 
 def test_bitti_komutu_yoksa_serit_acilmaz(ortam, capsys):
@@ -262,8 +269,10 @@ def test_kaydet_commit_sonrasi_ozeti_baga_yazar(ortam):
     (wt / "src" / "a.py").write_bytes(b"yeni\n")
     komut_ozeti = bitti.komut_hash(bitti.bitti_komutu(d))
     onceki_ozet = bitti.durum_hash(wt)
+    # K1 karar 6 (2026-12-05): Komutun çıkışı tek başına doğrulama kanıtı değil.
     (d / "bitti.log").write_text(
-        f"komut_hash: {komut_ozeti}\ncikis: 0\ndurum_hash: {onceki_ozet}\n", encoding="utf-8", newline="\n",
+        f"komut_hash: {komut_ozeti}\ncikis: 0\ndurum_hash: {onceki_ozet}\n"
+        f"sonuc: GEÇTİ\nsozlesme_hash: {bitti.sozlesme_hash(d)}\n", encoding="utf-8", newline="\n",
     )
     assert akis.main(["kaydet", "s1", "-m", "a.py yenilendi"]) == 0
     assert (d / "bitti-bag").read_text(encoding="utf-8").strip().split("\t") == [
