@@ -57,6 +57,7 @@ GECTI, KALDI, OLCULMEDI = "GEÇTİ", "KALDI", "ÖLÇÜLMEDİ"
 ASAMALAR = {"taslak": ("TASLAK", None), "dogrulandi": ("DOĞRULANDI", "waiting"),
             "teslim": ("KABUL EDİLDİ", "done")}
 CIKISLI_MADDE = re.compile(r"`([^`]+)`\s*(?:(→|⇒|->|=>)|[,:])?\s*[çc][ıi]k[ıi][şs]\b\s*:?\s*(\S*)", re.IGNORECASE)
+_TAM_SHA = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 
 
 class AkisHatasi(Exception):
@@ -441,11 +442,14 @@ def _ana_dal_bul(repo, acilis_dali=""):
 def _sozlesme_ayristir(metin):
     """(Madde bölümü var mı, {numara: (komut, çıkış) veya ölçülemeyen madde için None})."""
     bolum, tumu = [], []
-    seviye, madde_bolumu = None, False
+    seviye, madde_bolumu, bicimsiz = None, False, None
     for sira, satir in kapi.kod_disi_satirlar(metin):
         duz = satir.lstrip()
         if not duz:
             continue
+        numara = kapi.NUMARALI.match(satir)
+        if numara is None and bicimsiz is None and kapi.CALISIR.search(satir):
+            bicimsiz = sira
         baslik = kapi.BASLIK.match(duz)
         if baslik:
             madde_basligi = re.search("madde", baslik[2], re.IGNORECASE) is not None
@@ -461,7 +465,6 @@ def _sozlesme_ayristir(metin):
                     raise AkisHatasi(f"sözleşme satır {sira}: birden fazla madde bölümü")
                 seviye, madde_bolumu = baslik_seviyesi, True
             continue
-        numara = kapi.NUMARALI.match(satir)
         if numara:
             madde = (int(numara[1]), satir[numara.end():].strip())
             tumu.append(madde)
@@ -469,6 +472,8 @@ def _sozlesme_ayristir(metin):
                 bolum.append(madde)
         elif seviye is not None:
             raise AkisHatasi(f"sözleşme satır {sira}: tanınmayan madde biçimi (girintisiz 'N.' veya 'N)' bekleniyor)")
+    if not madde_bolumu and bicimsiz is not None:
+        raise AkisHatasi(f"sözleşme satır {bicimsiz}: tanınmayan madde biçimi (girintisiz 'N.' veya 'N)' bekleniyor)")
     maddeler = {}
     for no, madde_metni in bolum if madde_bolumu else tumu:
         if no in maddeler:
@@ -907,18 +912,33 @@ def _ata_mi(repo, onceki, sonraki):
 
 
 def _kaydedilen_commit_mi(dizin, sha):
+    if not _TAM_SHA.fullmatch(sha):
+        return False
     try:
-        kayitlar = (dizin / "kaydet.log").read_text(encoding="utf-8").splitlines()
+        kayitlar = (dizin / "kaydet.log").read_text(encoding="utf-8", errors="replace").split("\n")
     except FileNotFoundError:
         return False
-    return any(satir.partition("\t")[2] == sha for satir in kayitlar)
+    for satir in kayitlar:
+        damga, _, kayit_sha = satir.partition("\t")
+        if kayit_sha != sha:
+            continue
+        try:
+            zaman = datetime.datetime.fromisoformat(damga)
+        except ValueError:
+            continue
+        if zaman.tzinfo is not None and zaman.isoformat(timespec="seconds") == damga:
+            return True
+    return False
 
 
 def _kapali_asama(d, ana, dal):
+    taban = _oku(d, "taban")
+    if not _TAM_SHA.fullmatch(taban):
+        raise AkisHatasi("şerit taban commit kaydı bozuk")
     try:
         sha, log_hash = _oku(d, "kapat-kanit").split("\t")
         log = (d / "bitti.log").read_bytes().decode("utf-8")
-        if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha) or bitti.komut_hash(log) != log_hash:
+        if not _TAM_SHA.fullmatch(sha) or bitti.komut_hash(log) != log_hash:
             return "taslak"
         if _koruma_ihlalleri(d) or not bitti.olumlu_log(d, log):
             return "taslak"
@@ -929,11 +949,8 @@ def _kapali_asama(d, ana, dal):
     dal_sha = dict(satir.split(" ", 1) for satir in dal_refleri.splitlines()).get(dal_ref)
     if dal_sha is not None and dal_sha != sha:
         return "taslak"
-    taban = _oku(d, "taban")
     if sha == taban or not _kaydedilen_commit_mi(d, sha):
         return "dogrulandi" if dal_sha else "taslak"
-    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", taban):
-        raise AkisHatasi("şerit taban commit kaydı bozuk")
     ana_dal = _oku(d, "ana-dal") if (d / "ana-dal").is_file() else _ana_dal_bul(ana)
     if not ana_dal:
         print("UYARI: ana dal belirlenemedi; şerit teslim sayılmadı.", file=sys.stderr)

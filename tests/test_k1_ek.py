@@ -59,6 +59,32 @@ def test_ana_dali_ileri_saran_bos_serit_teslim_olmaz(ortam, serit_ac, capsys):
     assert "görev: done" not in capsys.readouterr().out
 
 
+def test_kapali_seritte_bozuk_taban_kayitsiz_commit_ile_gizlenmez(ortam, serit_ac, capsys):
+    sonuc, denetim = serit_ac()
+    assert sonuc == 0
+    dizin, _ = _kanitla(ortam, denetim, commit=False)
+    assert akis.main(["kapat", "s1"]) == 0
+    assert not (dizin / "kaydet.log").exists()
+    for taban in (b"\n", b"bozuk\n"):
+        (dizin / "taban").write_bytes(taban)
+        assert akis.main(["durum", "s1"]) == 2
+        assert "taban commit kaydı bozuk" in capsys.readouterr().err
+
+
+def test_kaydet_kaydi_tam_sha_ve_gecerli_zaman_damgasi_ister(tmp_path):
+    sha = "a" * 40
+    damga = "2026-12-05T12:34:56+03:00"
+    log = tmp_path / "kaydet.log"
+    bozuk = [f"{damga}\t{sha[:7]}", f"\t{sha}", f"bozuk\t{sha}", f"2026-02-30T12:34:56+03:00\t{sha}",
+             f"2026-12-05T12:34:56\t{sha}", f"{damga}\t{sha}\tfazla"]
+    log.write_bytes(("\n".join(bozuk) + "\n").encode())
+    assert not akis._kaydedilen_commit_mi(tmp_path, sha)
+    assert not akis._kaydedilen_commit_mi(tmp_path, sha[:7])
+    with log.open("ab") as akis_log:
+        akis_log.write(f"{damga}\t{sha}\n".encode())
+    assert akis._kaydedilen_commit_mi(tmp_path, sha)
+
+
 def test_logda_zorunlu_alanlar_birlikte_ve_tekil(tmp_path):
     (tmp_path / "bitti.cmd").write_bytes(b"bitti-kontrol\n")
     alanlar = ["sonuc: GEÇTİ", "cikis: 0", f"komut_hash: {bitti.komut_hash('bitti-kontrol')}",
@@ -95,6 +121,8 @@ def test_madde_124_cikisi_ile_zaman_asimi_farkli(ortam, serit_ac, monkeypatch, o
     "  ## Maddeler\n  1. `madde-kontrol` → çıkış 0\n",
     "## Maddeler\n1. `madde-kontrol` → çıkış 0\n- Numarasız kontrol\n",
     "## Maddeler\n\n## Kabul maddeleri\n1. `madde-kontrol` → çıkış 0\n",
+    "1. `madde-kontrol` → çıkış 0\n  2. `atlanmamali` → çıkış 1\n",
+    "1. `madde-kontrol` → çıkış 0\n## `atlanmamali` → çıkış 1\n",
 ])
 def test_ac_ve_denetle_ayni_bozuk_sozlesmeyi_reddeder(ortam, serit_ac, maddeler):
     bozuk = maddeler + "\n```bitti\nbitti-kontrol\n```\n"
@@ -142,6 +170,34 @@ def test_noktali_cikis_ve_madde_bolumu_disindaki_ornekler_gecer(ortam, serit_ac)
                      + rapor.read_text(encoding="utf-8"), encoding="utf-8")
     assert akis.main(denetim) == 0
     assert bitti.bitti_gecerli(dizin, worktree)
+
+
+@pytest.mark.parametrize(("ornek_citi", "bitti_citi"), [("~~~~", "```"), ("````", "~~~")])
+def test_ornek_sozlesmedeki_bitti_ve_maddeler_secilemez(ortam, serit_ac, ornek_citi, bitti_citi):
+    sozlesme = (f"{ornek_citi}markdown\n## Maddeler\n1. `ornek-kontrol` → çıkış 1\n"
+                f"```bitti\nornek-bitti\n```\n{ornek_citi}\n"
+                f"## Maddeler\n1. `madde-kontrol` → çıkış 0\n{bitti_citi}bitti\nbitti-kontrol\n{bitti_citi}\n")
+    sonuc, denetim = serit_ac(sozlesme)
+    assert sonuc == 0
+    dizin, _ = serit(ortam)
+    assert bitti.bitti_komutu(dizin) == "bitti-kontrol"
+    assert kapi.calisir_maddeler(dizin) == {1: ("madde-kontrol", 0)}
+    rapor = ortam[0] / "rapor.md"
+    rapor.write_text("madde 1: KARŞILANDI | kanıt: `madde-kontrol` → çıkış 0\n"
+                     + rapor.read_text(encoding="utf-8"), encoding="utf-8")
+    assert akis.main(denetim) == 0
+
+
+@pytest.mark.parametrize("cit", ["```", "~~~"])
+def test_dort_boslukla_girintili_cit_isareti_aradaki_maddeyi_gizlemez(ortam, serit_ac, cit):
+    sozlesme = (f"    {cit}bitti\n## Maddeler\n1. `madde-kontrol` → çıkış 1\n    {cit}\n"
+                f"{cit}bitti\nbitti-kontrol\n{cit}\n")
+    sonuc, denetim = serit_ac(sozlesme)
+    assert sonuc == 0
+    dizin, _ = serit(ortam)
+    assert bitti.bitti_komutu(dizin) == "bitti-kontrol"
+    assert akis.main(denetim) == 1
+    assert (dizin / "madde.log").read_bytes() == b"1\t0\t1\n"
 
 
 @pytest.mark.parametrize(("origin", "ana"), [(True, "trunk"), (False, "main")])

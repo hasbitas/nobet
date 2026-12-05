@@ -31,11 +31,34 @@ _HARIC = (
 
 # Yazıcının .git/config'i güvenilmez: fsmonitor/hook komut çalıştırır, fsmonitor değişikliği gizler.
 _GIT_GUVENLI = ("-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "core.hooksPath=" + os.devnull)
+_KOD_CITI = re.compile(r"^([ \t]*)(`{3,}|~{3,})(.*)$")
 
 
 def _metin(yol: Path) -> str:
     # Text mode'un Windows CRLF dönüşümünü özellikle kullanma.
     return yol.read_bytes().decode("utf-8")
+
+
+def sozlesme_kod_araliklari(satirlar):
+    """Kod aralıklarını (ilk satır, son satır, etiket) olarak, sıfır tabanlı döndür."""
+    acilis = None
+    for sira, satir in enumerate(satirlar):
+        cit = _KOD_CITI.match(satir)
+        if not cit:
+            continue
+        girinti, isaret, etiket = cit.groups()
+        if len(girinti.expandtabs(4)) >= 4:
+            if acilis is None:
+                yield sira, sira, None
+        elif acilis is None:
+            if isaret[0] == "`" and "`" in etiket:
+                raise BozukBitti(f"sözleşme satır {sira + 1}: geçersiz kod çiti etiketi")
+            acilis = (sira, isaret, etiket.rstrip())
+        elif isaret[0] == acilis[1][0] and len(isaret) >= len(acilis[1]) and not etiket.strip():
+            yield acilis[0], sira, acilis[2]
+            acilis = None
+    if acilis is not None:
+        raise BozukBitti(f"sözleşme satır {acilis[0] + 1}: kapanmamış kod çiti")
 
 
 def bitti_komutu(is_dizini: Path) -> str:
@@ -47,18 +70,13 @@ def bitti_komutu(is_dizini: Path) -> str:
         kaynak = is_dizini / "sozlesme.md"
         if not kaynak.is_file():
             raise BittiYok("Bitti komutu yok")
-        satirlar = _metin(kaynak).split("\n")
-        for bas, satir in enumerate(satirlar):
-            if re.fullmatch(r"```bitti[\t\r\v\f ]*", satir):
-                break
-        else:
-            raise BittiYok("Sözleşmede bitti bloğu yok")
-        for son in range(bas + 1, len(satirlar)):
-            if re.fullmatch(r"```[\t\r\v\f ]*", satirlar[son]):
+        satirlar = _metin(kaynak).removeprefix("\ufeff").split("\n")
+        komut = None
+        for bas, son, etiket in sozlesme_kod_araliklari(satirlar):
+            if komut is None and etiket == "bitti" and satirlar[bas].startswith(("`", "~")):
                 komut = "\n".join(satirlar[bas + 1 : son])
-                break
-        else:
-            raise BozukBitti("Bitti bloğu kapanmamış")
+        if komut is None:
+            raise BittiYok("Sözleşmede bitti bloğu yok")
     komut = komut.rstrip("\n")
     if not komut.strip():
         raise BozukBitti("Bitti komutu boş")

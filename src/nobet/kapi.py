@@ -328,23 +328,26 @@ CALISIR = re.compile(r"`([^`]+)`\s*(?:→|⇒|->|=>)\s*[çc][ıi]k[ıi][şs]\s*:
 CIKIS_IZI = re.compile(r"`[^`]+`\s*[,:]?\s*[çc][ıi]k[ıi][şs]\s*:?\s*\d", re.IGNORECASE)
 NUMARALI = re.compile(r"^(\d+)[.)]\s")
 BASLIK = re.compile(r"^(#{1,6})\s+(.*)$")
-_KOD_CITI = re.compile(r"^[ \t]*(`{3,}|~{3,})(.*)$")
 
 
 def kod_disi_satirlar(metin):
-    """Satır numarasıyla kod dışı satırlar; kapanış aynı türde ve en az açılış kadar uzun olmalı."""
-    acilis = None
-    for sira, satir in enumerate(metin.splitlines(), 1):
-        cit = _KOD_CITI.match(satir)
-        if acilis is not None:
-            if cit and cit[1][0] == acilis[1][0] and len(cit[1]) >= len(acilis[1]) and not cit[2].strip():
-                acilis = None
-        elif cit:
-            acilis = (sira, cit[1])
-        else:
-            yield sira, satir
-    if acilis is not None:
-        raise Denetlenemedi(f"sözleşme satır {acilis[0]}: kapanmamış kod çiti")
+    """Satır numarasıyla kod dışı satırlar."""
+    try:
+        from nobet import bitti
+    except ImportError:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("_nobet_bitti", Path(__file__).with_name("bitti.py"))
+        bitti = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bitti)
+    satirlar = metin.removeprefix("\ufeff").split("\n")
+    ilk = 0
+    try:
+        for bas, son, _ in bitti.sozlesme_kod_araliklari(satirlar):
+            yield from enumerate(satirlar[ilk:bas], ilk + 1)
+            ilk = son + 1
+    except bitti.BozukBitti as hata:
+        raise Denetlenemedi(str(hata)) from hata
+    yield from enumerate(satirlar[ilk:], ilk + 1)
 
 
 def _ayristir(metin):
